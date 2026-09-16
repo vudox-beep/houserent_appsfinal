@@ -1,0 +1,13 @@
+Upload these files to the matching paths on the live server.
+
+INCLUDED (in this folder):
+- house/includes/flutter_fcm.php
+- php_backend/api/notifications/firebase_push.php
+- php_backend/api/public/tenant_requests.php
+- php_backend/config/README_FIREBASE_PUSH.md
+
+NOT included (upload separately from the website):
+- house/admin/notifications.php
+
+Also place Firebase service-account JSON at:
+  php_backend/config/firebase-service-account.json

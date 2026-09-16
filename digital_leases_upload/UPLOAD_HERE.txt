@@ -1,0 +1,19 @@
+Digital Leases — upload into the WEBSITE root
+Live root: /home/atphieleqa/houseforrent.site/
+
+ROUTES
+  Admin:  https://houseforrent.site/admin/leases.php
+  Setup:  https://houseforrent.site/admin/run_digital_leases.php
+  Dealer: https://houseforrent.site/dealer/leases.php
+  Tenant: https://houseforrent.site/tenant/leases.php
+  API:    https://houseforrent.site/php_backend/api/leases/rental_leases.php
+
+SIDEBARS included
+  admin/includes/sidebar.php
+  dealer/includes/sidebar.php
+  tenant/includes/sidebar.php
+
+1) Upload folders from this pack into the site root
+2) Admin -> Lease DB Setup -> Run migration
+3) Dealer -> Digital Leases -> Create
+4) Tenant -> My Leases -> Sign

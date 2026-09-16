@@ -1,0 +1,16 @@
+Your live site root is:
+  /home/atphieleqa/houseforrent.site/
+
+Upload like this (paths relative to that root):
+
+1) includes/flutter_fcm.php
+2) admin/notifications.php
+3) php_backend/api/notifications/firebase_push.php
+4) php_backend/api/public/tenant_requests.php
+5) php_backend/config/firebase-service-account.json   (your Firebase private key JSON)
+
+Then open Admin → Notifications and send again.
+You should see either:
+  · Sent to X app device(s)
+  · No app devices registered yet
+  or an App push warning with the exact error

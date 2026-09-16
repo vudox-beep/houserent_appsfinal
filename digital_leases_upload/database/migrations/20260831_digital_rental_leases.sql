@@ -1,0 +1,37 @@
+-- Digital rental leases + e-sign (dealer + tenant)
+-- Safe to run once. Links to existing rentals / users / properties.
+
+CREATE TABLE IF NOT EXISTS `rental_leases` (
+  `id` int(11) unsigned NOT NULL AUTO_INCREMENT,
+  `rental_id` int(11) unsigned NOT NULL,
+  `property_id` int(11) unsigned NOT NULL,
+  `dealer_id` int(11) unsigned NOT NULL,
+  `tenant_id` int(11) unsigned NOT NULL,
+  `property_title` varchar(255) NOT NULL,
+  `property_location` varchar(255) DEFAULT NULL,
+  `dealer_name` varchar(150) NOT NULL,
+  `tenant_name` varchar(150) NOT NULL,
+  `room_number` varchar(50) DEFAULT NULL,
+  `rent_amount` decimal(10,2) NOT NULL,
+  `deposit_amount` decimal(10,2) NOT NULL DEFAULT 0.00,
+  `currency` varchar(3) NOT NULL DEFAULT 'ZMW',
+  `start_date` date NOT NULL,
+  `end_date` date DEFAULT NULL,
+  `due_day` tinyint unsigned NOT NULL DEFAULT 1,
+  `terms_body` mediumtext NOT NULL,
+  `status` enum('draft','pending_tenant','pending_dealer','signed','cancelled') NOT NULL DEFAULT 'draft',
+  `dealer_signed_name` varchar(150) DEFAULT NULL,
+  `dealer_signature_data` mediumtext DEFAULT NULL,
+  `dealer_signed_at` datetime DEFAULT NULL,
+  `tenant_signed_name` varchar(150) DEFAULT NULL,
+  `tenant_signature_data` mediumtext DEFAULT NULL,
+  `tenant_signed_at` datetime DEFAULT NULL,
+  `created_by` int(11) unsigned DEFAULT NULL,
+  `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
+  `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp(),
+  PRIMARY KEY (`id`),
+  KEY `idx_lease_rental` (`rental_id`,`status`),
+  KEY `idx_lease_dealer_status` (`dealer_id`,`status`,`updated_at`),
+  KEY `idx_lease_tenant_status` (`tenant_id`,`status`,`updated_at`),
+  KEY `idx_lease_property` (`property_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
