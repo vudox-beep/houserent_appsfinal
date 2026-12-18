@@ -180,9 +180,13 @@ if (!function_exists('sendFirebaseNotificationToRole')) {
         $failed = 0;
         foreach ($tokens as $token) {
             try {
-                $message = call_user_func([$cloudMessageClass, 'withTarget'], 'token', trim($token))
-                    ->withNotification(call_user_func([$notificationClass, 'create'], $title, $body))
-                    ->withData($stringData);
+                if (function_exists('houserentBuildFirebaseCloudMessage')) {
+                    $message = houserentBuildFirebaseCloudMessage($token, $title, $body, $stringData);
+                } else {
+                    $message = call_user_func([$cloudMessageClass, 'withTarget'], 'token', trim($token))
+                        ->withNotification(call_user_func([$notificationClass, 'create'], $title, $body))
+                        ->withData($stringData);
+                }
                 $messaging->send($message);
                 $sent++;
             } catch (Throwable $error) {
@@ -266,9 +270,13 @@ if (!function_exists('sendFirebaseNotificationEnsuringUsers')) {
         $failed = 0;
         foreach ($tokens as $token) {
             try {
-                $message = call_user_func([$cloudMessageClass, 'withTarget'], 'token', trim($token))
-                    ->withNotification(call_user_func([$notificationClass, 'create'], $title, $body))
-                    ->withData($stringData);
+                if (function_exists('houserentBuildFirebaseCloudMessage')) {
+                    $message = houserentBuildFirebaseCloudMessage($token, $title, $body, $stringData);
+                } else {
+                    $message = call_user_func([$cloudMessageClass, 'withTarget'], 'token', trim($token))
+                        ->withNotification(call_user_func([$notificationClass, 'create'], $title, $body))
+                        ->withData($stringData);
+                }
                 $messaging->send($message);
                 $sent++;
             } catch (Throwable $error) {
@@ -278,6 +286,40 @@ if (!function_exists('sendFirebaseNotificationEnsuringUsers')) {
         }
 
         return ['sent' => $sent, 'failed' => $failed, 'tokens' => $tokenCount];
+    }
+}
+
+if (!function_exists('houserentBuildFirebaseCloudMessage')) {
+    /**
+     * Build a heads-up FCM message (high priority + Android channel).
+     */
+    function houserentBuildFirebaseCloudMessage($token, $title, $body, array $stringData)
+    {
+        $cloudMessageClass = 'Kreait\\Firebase\\Messaging\\CloudMessage';
+        $notificationClass = 'Kreait\\Firebase\\Messaging\\Notification';
+        $androidConfigClass = 'Kreait\\Firebase\\Messaging\\AndroidConfig';
+
+        $message = call_user_func([$cloudMessageClass, 'withTarget'], 'token', trim((string) $token))
+            ->withNotification(call_user_func([$notificationClass, 'create'], $title, $body))
+            ->withData($stringData);
+
+        if (class_exists($androidConfigClass)) {
+            try {
+                $message = $message->withAndroidConfig(call_user_func([$androidConfigClass, 'fromArray'], [
+                    'priority' => 'high',
+                    'notification' => [
+                        'channel_id' => 'houserent_general_notifications',
+                        'sound' => 'default',
+                        'default_vibrate_timings' => true,
+                        'notification_priority' => 'PRIORITY_MAX',
+                    ],
+                ]));
+            } catch (Throwable $e) {
+                // Keep base message if AndroidConfig shape differs by Kreait version.
+            }
+        }
+
+        return $message;
     }
 }
 
@@ -296,7 +338,7 @@ if (!function_exists('sendFirebaseNotificationToUserIds')) {
         $tokens = fetchFirebaseTokensForUserIds($conn, $userIds);
         $tokenCount = count($tokens);
         if ($tokenCount === 0) {
-            return ['sent' => 0, 'failed' => 0, 'tokens' => 0];
+            return ['sent' => 0, 'failed' => 0, 'tokens' => 0, 'user_ids' => array_values($userIds)];
         }
 
         $messaging = loadFirebaseMessaging();
@@ -318,9 +360,7 @@ if (!function_exists('sendFirebaseNotificationToUserIds')) {
         $failed = 0;
         foreach ($tokens as $token) {
             try {
-                $message = call_user_func([$cloudMessageClass, 'withTarget'], 'token', trim($token))
-                    ->withNotification(call_user_func([$notificationClass, 'create'], $title, $body))
-                    ->withData($stringData);
+                $message = houserentBuildFirebaseCloudMessage($token, $title, $body, $stringData);
                 $messaging->send($message);
                 $sent++;
             } catch (Throwable $error) {
@@ -329,7 +369,12 @@ if (!function_exists('sendFirebaseNotificationToUserIds')) {
             }
         }
 
-        return ['sent' => $sent, 'failed' => $failed, 'tokens' => $tokenCount];
+        return [
+            'sent' => $sent,
+            'failed' => $failed,
+            'tokens' => $tokenCount,
+            'user_ids' => array_values(array_map('intval', $userIds)),
+        ];
     }
 }
 

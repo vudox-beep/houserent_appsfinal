@@ -11,7 +11,10 @@ class RateLimiter {
         $this->storageDir = __DIR__ . '/rate_limits';
         
         if (!is_dir($this->storageDir)) {
-            @mkdir($this->storageDir, 0777, true);
+            @mkdir($this->storageDir, 0755, true);
+        }
+        if (is_dir($this->storageDir) && !is_file($this->storageDir . '/.htaccess')) {
+            @file_put_contents($this->storageDir . '/.htaccess', "Require all denied\nDeny from all\n");
         }
     }
 

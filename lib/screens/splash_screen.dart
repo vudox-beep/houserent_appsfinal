@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/session_guard.dart';
+import '../services/session_storage.dart';
 
 import '../widgets/app_logo.dart';
 
@@ -47,7 +49,7 @@ class _SplashScreenState extends State<SplashScreen>
         // Keep the session alive across refreshes: any logged-in user goes
         // straight back to their dashboard instead of the welcome/login flow.
         final prefs = await SharedPreferences.getInstance();
-        final token = prefs.getString('token') ?? '';
+        final token = await SessionStorage.getToken();
         final role = prefs.getString('role') ?? '';
         var userId = prefs.getString('user_id') ?? '';
         if (token.isNotEmpty && userId.isEmpty) {
@@ -69,6 +71,10 @@ class _SplashScreenState extends State<SplashScreen>
         }
         if (!mounted) return;
         if (token.isNotEmpty) {
+          if (SessionGuard.isJwtExpired(token)) {
+            await SessionGuard.handleSessionExpired();
+            return;
+          }
           switch (role) {
             case 'driver':
               context.go('/driver-dashboard');

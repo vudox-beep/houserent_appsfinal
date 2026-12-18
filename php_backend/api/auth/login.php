@@ -4,27 +4,45 @@ require_once '../db.php';
 require_once '../auth.php'; 
 
 // --- Rate Limiting Start ---
-require_once '../includes/RateLimiter.php';
-// Max 5 FAILED attempts per 15 minutes. Successful logins never count.
-$limiter = new RateLimiter(5, 900);
-
-// Get Real IP to support Cloudflare/Proxies
-$ip = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
-if (!empty($_SERVER['HTTP_CF_CONNECTING_IP'])) {
-    $ip = $_SERVER['HTTP_CF_CONNECTING_IP'];
-} elseif (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-    $ips = explode(',', $_SERVER['HTTP_X_FORWARDED_FOR']);
-    $ip = trim($ips[0]);
+if (is_file(__DIR__ . '/../includes/RateLimiter.php')) {
+    require_once __DIR__ . '/../includes/RateLimiter.php';
+}
+if (is_file(__DIR__ . '/../includes/client_ip.php')) {
+    require_once __DIR__ . '/../includes/client_ip.php';
 }
 
-if ($limiter->isBlocked($ip . '_login')) {
-    http_response_code(200); // Send 200 so Flutter can parse the JSON error easily
-    echo json_encode([
-        'status' => 'error', 
-        'message' => 'Too many failed login attempts. Please try again in 15 minutes.',
-        'code' => 'rate_limited'
-    ]);
-    exit();
+$limiter = null;
+$emailLimiter = null;
+$ip = function_exists('hr_client_ip')
+    ? hr_client_ip()
+    : ($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+$rawInput = file_get_contents("php://input");
+$data = json_decode($rawInput);
+$emailKey = '';
+if (is_object($data) && isset($data->email)) {
+    $emailKey = strtolower(trim((string) $data->email));
+}
+
+if (class_exists('RateLimiter')) {
+    try {
+        $limiter = new RateLimiter(5, 900);
+        $emailLimiter = new RateLimiter(12, 900);
+        if (
+            $limiter->isBlocked($ip . '_login') ||
+            ($emailKey !== '' && $emailLimiter->isBlocked('email_' . $emailKey . '_login'))
+        ) {
+            http_response_code(200);
+            echo json_encode([
+                'status' => 'error',
+                'message' => 'Too many failed login attempts. Please try again in 15 minutes.',
+                'code' => 'rate_limited'
+            ]);
+            exit();
+        }
+    } catch (Throwable $e) {
+        $limiter = null;
+        $emailLimiter = null;
+    }
 }
 // --- Rate Limiting End ---
 
@@ -33,9 +51,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     exit(); 
 } 
 
-$data = json_decode(file_get_contents("php://input")); 
-
-if (!isset($data->email) || !isset($data->password)) { 
+if (!is_object($data) || !isset($data->email) || !isset($data->password)) { 
     http_response_code(400); 
     echo json_encode(["message" => "Incomplete data"]); 
     exit(); 
@@ -46,7 +62,12 @@ try {
     $stmt->execute([$data->email]); 
     
     if ($stmt->rowCount() == 0) { 
-        $limiter->record($ip . '_login'); // failed attempt
+        if ($limiter) {
+            try { $limiter->record($ip . '_login'); } catch (Throwable $e) {}
+        }
+        if ($emailLimiter && $emailKey !== '') {
+            try { $emailLimiter->record('email_' . $emailKey . '_login'); } catch (Throwable $e) {}
+        }
         http_response_code(200); 
         echo json_encode([
             "status" => "error",
@@ -59,6 +80,19 @@ try {
     $user = $stmt->fetch(); 
 
     if (password_verify($data->password, $user['password'])) { 
+        // Block admin and internal staff accounts from logging in via the mobile app API.
+        $userRoleNormalized = strtolower(trim((string) ($user['role'] ?? '')));
+        if (in_array($userRoleNormalized, ['admin', 'staff_admin', 'it_support', 'call_center'], true)) {
+            error_log('Blocked mobile API login attempt for ' . $userRoleNormalized . ' account: ' . ($user['email'] ?? 'unknown') . ' from IP ' . $ip);
+            http_response_code(403);
+            echo json_encode([
+                "status" => "error",
+                "message" => "Admin and staff accounts cannot log in on the mobile app. Please use the web portal.",
+                "code" => "admin_app_login_blocked"
+            ]);
+            exit();
+        }
+
         // Check if banned 
         if (isset($user['is_banned']) && $user['is_banned'] == 1) { 
             http_response_code(200); 
@@ -80,6 +114,38 @@ try {
                 "code" => "email_unverified" 
             ]); 
             exit(); 
+        } 
+
+        // Two-Factor Authentication (2FA) gate when enabled by the user.
+        if (!empty($user['two_factor_enabled']) && (int) $user['two_factor_enabled'] === 1) {
+            if (is_file(__DIR__ . '/../includes/two_factor_helpers.php')) {
+                require_once __DIR__ . '/../includes/two_factor_helpers.php';
+                $created2fa = hr_2fa_create_code($conn, (int) $user['id'], 'login_2fa');
+                $sent2fa = hr_2fa_send_code_email(
+                    (string) $user['email'],
+                    (string) ($user['name'] ?? ''),
+                    $created2fa['code'],
+                    'login_2fa'
+                );
+                if (!$sent2fa) {
+                    http_response_code(200);
+                    echo json_encode([
+                        "status" => "error",
+                        "message" => "Could not send your 2FA security code. Please try again.",
+                        "code" => "two_factor_send_failed"
+                    ]);
+                    exit();
+                }
+                http_response_code(200);
+                echo json_encode([
+                    "status" => "2fa_required",
+                    "requires_2fa" => true,
+                    "challenge_token" => $created2fa['challenge_token'],
+                    "email_masked" => hr_2fa_mask_email((string) $user['email']),
+                    "message" => "Enter the 6-digit security code sent to your email."
+                ]);
+                exit();
+            }
         }
 
         $sub_status = 'inactive'; 
@@ -171,12 +237,96 @@ try {
             $response["user"]["driver"] = $driver;
         }
 
-        $limiter->clear($ip . '_login'); // successful login resets the counter
+        $limiter->clear($ip . '_login');
+        if ($emailKey !== '') {
+            $emailLimiter->clear('email_' . $emailKey . '_login');
+        }
+
+        // Activity Logs: app login (shows as Mobile app on admin logs page).
+        try {
+            $loginName = trim((string) ($user['name'] ?? 'User'));
+            $loginEmail = trim((string) ($user['email'] ?? ''));
+            $loginRole = (string) ($user['role'] ?? 'user');
+            $loginDesc = sprintf(
+                '%s (%s) logged in on the mobile app as %s',
+                $loginName !== '' ? $loginName : 'User',
+                $loginEmail !== '' ? $loginEmail : ('ID #' . (int) $user['id']),
+                $loginRole === 'user' ? 'tenant' : $loginRole
+            );
+            $ua = substr(trim((string) ($_SERVER['HTTP_USER_AGENT'] ?? 'HouseRent App')), 0, 255);
+            $loggedApp = false;
+            foreach ([
+                __DIR__ . '/../../../house/includes/ActivityLogger.php',
+                __DIR__ . '/../../../../house/includes/ActivityLogger.php',
+            ] as $loggerFile) {
+                if (!is_file($loggerFile)) {
+                    continue;
+                }
+                require_once $loggerFile;
+                $logger = new ActivityLogger();
+                $loggedApp = (bool) $logger->log((int) $user['id'], $loginRole, 'login', $loginDesc, [
+                    'user_name' => $loginName,
+                    'user_email' => $loginEmail,
+                    'source' => 'mobile_app',
+                    'page_url' => 'app:/login',
+                    'request_method' => 'APP',
+                    'ip_address' => $ip,
+                    'user_agent' => $ua,
+                ]);
+                break;
+            }
+            if (!$loggedApp) {
+                try {
+                    $conn->exec("CREATE TABLE IF NOT EXISTS activity_logs (
+                        id INT AUTO_INCREMENT PRIMARY KEY,
+                        user_id INT NULL,
+                        user_role VARCHAR(50) NULL,
+                        user_name VARCHAR(150) NULL,
+                        user_email VARCHAR(190) NULL,
+                        action VARCHAR(255) NOT NULL,
+                        description TEXT NULL,
+                        source VARCHAR(40) NULL,
+                        page_url VARCHAR(500) NULL,
+                        request_method VARCHAR(10) NULL,
+                        ip_address VARCHAR(45) NULL,
+                        user_agent VARCHAR(255) NULL,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+                } catch (Throwable $e) {
+                    // table may already exist
+                }
+                $ins = $conn->prepare(
+                    'INSERT INTO activity_logs
+                     (user_id, user_role, user_name, user_email, action, description, source, page_url, request_method, ip_address, user_agent)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+                );
+                $ins->execute([
+                    (int) $user['id'],
+                    $loginRole,
+                    $loginName !== '' ? $loginName : null,
+                    $loginEmail !== '' ? $loginEmail : null,
+                    'login',
+                    $loginDesc,
+                    'mobile_app',
+                    'app:/login',
+                    'APP',
+                    $ip,
+                    $ua,
+                ]);
+            }
+        } catch (Throwable $e) {
+            error_log('App login activity log failed: ' . $e->getMessage());
+        }
 
         http_response_code(200); 
         echo json_encode($response); 
     } else { 
-        $limiter->record($ip . '_login'); // failed attempt
+        if ($limiter) {
+            try { $limiter->record($ip . '_login'); } catch (Throwable $e) {}
+        }
+        if ($emailLimiter && $emailKey !== '') {
+            try { $emailLimiter->record('email_' . $emailKey . '_login'); } catch (Throwable $e) {}
+        }
         http_response_code(200); 
         echo json_encode([
             "status" => "error",

@@ -1,10 +1,16 @@
 <?php
-header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
+if (is_file(__DIR__ . '/../../includes/hr_cors.php')) {
+    require_once __DIR__ . '/../../includes/hr_cors.php';
+}
+if (function_exists('hr_apply_cors')) {
+    hr_apply_cors();
+}
+header('Content-Type: application/json; charset=UTF-8');
 header('Access-Control-Allow-Methods: POST, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
 require_once '../../db.php';
+require_once '../../auth.php';
 require_once '../../includes/LencoAPI.php';
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
@@ -13,7 +19,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    http_response_code(405);
     echo json_encode(['status' => 'error', 'message' => 'Invalid request method. Must be POST']);
+    exit();
+}
+
+// Always derive dealer identity from a verified JWT — never trust client-supplied dealer_id.
+$authUser = verifyToken();
+if (!is_array($authUser) || empty($authUser['id'])) {
+    http_response_code(401);
+    echo json_encode(['status' => 'error', 'message' => 'Unauthorized']);
     exit();
 }
 
@@ -23,12 +38,7 @@ if (!$input) {
 }
 
 $action = $input['action'] ?? 'get_status';
-$dealerId = intval($input['dealer_id'] ?? $input['user_id'] ?? 0);
-
-if ($dealerId <= 0) {
-    echo json_encode(['status' => 'error', 'message' => 'Dealer ID is required']);
-    exit();
-}
+$dealerId = (int) $authUser['id'];
 
 $featureFee = 20.00;
 $currency = 'ZMW';
@@ -151,8 +161,16 @@ try {
             exit();
         }
 
-        $lenco = new LencoAPI();
-        $response = $lenco->initiateMobileMoney($featureFee, $currency, $phone, $operator, $country);
+        foreach ([__DIR__ . '/../../../../house/config/config.php', __DIR__ . '/../../../config/config.php'] as $cfgP) {
+            if (is_file($cfgP) && !defined('LIPILA_API_KEY')) { require_once $cfgP; break; }
+        }
+        foreach ([__DIR__ . '/../../../../house/includes/BusinessPaymentGateway.php', __DIR__ . '/../../../includes/BusinessPaymentGateway.php'] as $gwP) {
+            if (is_file($gwP)) { require_once $gwP; break; }
+        }
+        $lenco = class_exists('BusinessPaymentGateway') ? new BusinessPaymentGateway() : new LencoAPI();
+        $response = ($lenco instanceof BusinessPaymentGateway)
+            ? $lenco->initiateMobileMoney($featureFee, $currency, $phone, $operator, $country, 'LPL-LPF', 'HouseRent Landlord Payment Feature')
+            : $lenco->initiateMobileMoney($featureFee, $currency, $phone, $operator, $country);
 
         if (isset($response['status']) && $response['status'] === true) {
             $reference = $response['data']['reference']
@@ -202,7 +220,13 @@ try {
             exit();
         }
 
-        $lenco = new LencoAPI();
+        foreach ([__DIR__ . '/../../../../house/config/config.php', __DIR__ . '/../../../config/config.php'] as $cfgP) {
+            if (is_file($cfgP) && !defined('LIPILA_API_KEY')) { require_once $cfgP; break; }
+        }
+        foreach ([__DIR__ . '/../../../../house/includes/BusinessPaymentGateway.php', __DIR__ . '/../../../includes/BusinessPaymentGateway.php'] as $gwP) {
+            if (is_file($gwP)) { require_once $gwP; break; }
+        }
+        $lenco = class_exists('BusinessPaymentGateway') ? new BusinessPaymentGateway() : new LencoAPI();
         $result = $lenco->verifyTransaction($reference);
 
         if (!isset($result['status']) || $result['status'] !== true) {

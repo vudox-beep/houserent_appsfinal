@@ -66,10 +66,13 @@ if (!class_exists('LencoAPI')) {
                 'Authorization: '.$this->getAuthorizationHeader(),
                 'Content-Type: application/json',
                 'Accept: application/json',
+                'User-Agent: HouseRentAfrica-Backend/1.0',
             ];
             curl_setopt($ch, CURLOPT_URL, $url);
             curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
             curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+            curl_setopt($ch, CURLOPT_USERAGENT, 'HouseRentAfrica-Backend/1.0');
+            curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
             curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
             curl_setopt($ch, CURLOPT_TIMEOUT, 35);
             curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 12);

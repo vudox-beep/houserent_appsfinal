@@ -8,9 +8,14 @@ import 'package:http/http.dart' as http;
 import '../../services/api_service.dart';
 import '../../services/firebase_messaging_service.dart';
 import '../../utils/app_error.dart';
+import '../../widgets/app_logo.dart';
+import '../../widgets/change_password_sheet.dart';
 import '../../widgets/skeleton_loader.dart';
+import '../../widgets/two_factor_otp_sheet.dart';
+import '../../widgets/two_factor_prompt_sheet.dart';
 import '../home_screen.dart'; // Import PropertyCard from home_screen.dart
 import '../notifications_screen.dart';
+import 'tenant_hunt_chat_screen.dart';
 import 'tenant_rent_support_screen.dart';
 import '../rental_leases_screen.dart';
 
@@ -162,9 +167,10 @@ class _TenantDashboardState extends State<TenantDashboard> {
     const _TenantOverviewTab(),
     const _TenantRentalsTab(),
     const _TenantPaymentsTab(),
-    const _TenantSavedTab(), // Swapped order here
-    const _TenantProfileTab(), // Swapped order here
-    const NotificationsScreen(),
+    const _TenantSavedTab(),
+    const _TenantProfileTab(),
+    const TenantHuntChatScreen(embedded: true),
+    const NotificationsScreen(embedded: true),
   ];
 
   @override
@@ -172,9 +178,12 @@ class _TenantDashboardState extends State<TenantDashboard> {
     super.initState();
     _selectedIndex = widget.initialTabIndex;
     _loadUnreadCount();
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => _showRentSavingsIntro(),
-    );
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _showRentSavingsIntro();
+      if (mounted) {
+        await TwoFactorPromptSheet.maybeShow(context, isDealer: false);
+      }
+    });
   }
 
   Future<void> _showRentSavingsIntro() async {
@@ -251,123 +260,258 @@ class _TenantDashboardState extends State<TenantDashboard> {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final compactTopBar = MediaQuery.sizeOf(context).width < 520;
+    final onAlerts = _selectedIndex == 6;
     return Scaffold(
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF5A3D31),
-        foregroundColor: Colors.white,
-        surfaceTintColor: Colors.transparent,
-        shadowColor: Colors.transparent,
-        scrolledUnderElevation: 0,
-        title: const Text(
-          'Tenant Dashboard',
-          style: TextStyle(fontWeight: FontWeight.bold),
-          overflow: TextOverflow.ellipsis,
-        ),
-        actions: [
-          if (!compactTopBar)
-            IconButton(
-              icon: const Icon(Icons.home),
-              tooltip: 'Home',
-              onPressed: () => context.go('/home'),
-            ),
-          // 🔔 Notification bell with unread badge
-          Padding(
-            padding: const EdgeInsets.only(right: 8.0),
-            child: Badge(
-              label: Text('$_unreadNotifications'),
-              isLabelVisible: _unreadNotifications > 0,
-              offset: const Offset(-4, 4),
-              child: IconButton(
-                icon: const Icon(Icons.notifications_outlined),
-                tooltip: 'Notifications',
-                onPressed: () => setState(() => _selectedIndex = 5),
+      backgroundColor: isDark ? const Color(0xFF0F1117) : Colors.white,
+      // Alerts tab provides its own logo AppBar.
+      appBar: onAlerts
+          ? null
+          : AppBar(
+              backgroundColor: isDark ? const Color(0xFF181B22) : Colors.white,
+              foregroundColor: isDark ? Colors.white : Colors.black87,
+              surfaceTintColor: Colors.transparent,
+              shadowColor: Colors.transparent,
+              scrolledUnderElevation: 0,
+              elevation: 0,
+              bottom: PreferredSize(
+                preferredSize: const Size.fromHeight(1),
+                child: Container(
+                  height: 1,
+                  color: isDark
+                      ? Colors.white.withOpacity(0.08)
+                      : const Color(0xFFE8ECF2),
+                ),
               ),
-            ),
-          ),
-          if (compactTopBar)
-            PopupMenuButton<String>(
-              tooltip: 'More actions',
-              onSelected: (value) {
-                if (value == 'home') {
-                  context.go('/home');
-                } else if (value == 'logout') {
-                  _logout();
-                }
-              },
-              itemBuilder: (context) => const [
-                PopupMenuItem(
-                  value: 'home',
-                  child: ListTile(
-                    leading: Icon(Icons.home_outlined),
-                    title: Text('Home'),
-                    contentPadding: EdgeInsets.zero,
+              title: Row(
+                children: [
+                  const AppLogo(size: 30),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Text(
+                      'Tenant Dashboard',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 18,
+                        letterSpacing: -0.2,
+                        color: isDark ? Colors.white : Colors.black87,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                if (!compactTopBar)
+                  IconButton(
+                    icon: const Icon(Icons.home),
+                    tooltip: 'Home',
+                    onPressed: () => context.go('/home'),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.only(right: 8.0),
+                  child: Badge(
+                    label: Text('$_unreadNotifications'),
+                    isLabelVisible: _unreadNotifications > 0,
+                    offset: const Offset(-4, 4),
+                    child: IconButton(
+                      icon: const Icon(Icons.notifications_outlined),
+                      tooltip: 'Notifications',
+                      onPressed: () => setState(() => _selectedIndex = 6),
+                    ),
                   ),
                 ),
-                PopupMenuItem(
-                  value: 'logout',
-                  child: ListTile(
-                    leading: Icon(Icons.logout),
-                    title: Text('Log out'),
-                    contentPadding: EdgeInsets.zero,
+                if (compactTopBar)
+                  PopupMenuButton<String>(
+                    tooltip: 'More actions',
+                    onSelected: (value) {
+                      if (value == 'home') {
+                        context.go('/home');
+                      } else if (value == 'logout') {
+                        _logout();
+                      }
+                    },
+                    itemBuilder: (context) => const [
+                      PopupMenuItem(
+                        value: 'home',
+                        child: ListTile(
+                          leading: Icon(Icons.home_outlined),
+                          title: Text('Home'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'logout',
+                        child: ListTile(
+                          leading: Icon(Icons.logout),
+                          title: Text('Log out'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                    ],
+                  )
+                else
+                  IconButton(
+                    icon: const Icon(Icons.logout),
+                    tooltip: 'Log out',
+                    onPressed: _logout,
                   ),
-                ),
               ],
-            )
-          else
-            IconButton(
-              icon: const Icon(Icons.logout),
-              tooltip: 'Log out',
-              onPressed: _logout,
             ),
+      body: _widgetOptions.elementAt(_selectedIndex),
+      bottomNavigationBar: _buildModernBottomBar(context),
+    );
+  }
+
+  Widget _buildModernBottomBar(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    const brandBrown = Color(0xFF5A3D31);
+    const brandGold = Color(0xFFFFC107);
+    final activeColor = isDark ? brandGold : Colors.black87;
+    final inactiveColor = isDark ? Colors.white54 : Colors.black54;
+    final barSurface = isDark ? const Color(0xFF181B22) : Colors.white;
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : Colors.black.withValues(alpha: 0.06);
+
+    final navItems = <({
+      IconData icon,
+      IconData activeIcon,
+      String label,
+      int badgeCount,
+    })>[
+      (
+        icon: Icons.grid_view_outlined,
+        activeIcon: Icons.grid_view_rounded,
+        label: 'Home',
+        badgeCount: 0,
+      ),
+      (
+        icon: Icons.key_outlined,
+        activeIcon: Icons.key_rounded,
+        label: 'Rentals',
+        badgeCount: 0,
+      ),
+      (
+        icon: Icons.account_balance_wallet_outlined,
+        activeIcon: Icons.account_balance_wallet_rounded,
+        label: 'Pay',
+        badgeCount: 0,
+      ),
+      (
+        icon: Icons.favorite_border_rounded,
+        activeIcon: Icons.favorite_rounded,
+        label: 'Saved',
+        badgeCount: 0,
+      ),
+      (
+        icon: Icons.person_outline_rounded,
+        activeIcon: Icons.person_rounded,
+        label: 'Profile',
+        badgeCount: 0,
+      ),
+      (
+        icon: Icons.forum_outlined,
+        activeIcon: Icons.forum_rounded,
+        label: 'Chat',
+        badgeCount: 0,
+      ),
+      (
+        icon: Icons.notifications_none_rounded,
+        activeIcon: Icons.notifications_rounded,
+        label: 'Alerts',
+        badgeCount: _unreadNotifications,
+      ),
+    ];
+
+    return Container(
+      decoration: BoxDecoration(
+        color: barSurface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+        border: Border(top: BorderSide(color: borderColor, width: 1)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
+            blurRadius: 18,
+            offset: const Offset(0, -4),
+          ),
         ],
       ),
-      body: _widgetOptions.elementAt(_selectedIndex),
-      bottomNavigationBar: BottomNavigationBar(
-        items: <BottomNavigationBarItem>[
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.dashboard_outlined),
-            activeIcon: Icon(Icons.dashboard),
-            label: 'Overview',
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(6, 8, 6, 8),
+          child: Row(
+            children: List.generate(navItems.length, (index) {
+              final item = navItems[index];
+              final selected = _selectedIndex == index;
+              final iconWidget = Icon(
+                selected ? item.activeIcon : item.icon,
+                size: selected ? 22 : 20,
+                color: selected ? activeColor : inactiveColor,
+              );
+
+              return Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    _onItemTapped(index);
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOut,
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 6,
+                      horizontal: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? activeColor.withValues(alpha: isDark ? 0.16 : 0.10)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        item.badgeCount > 0
+                            ? Badge(
+                                label: Text(
+                                  item.badgeCount > 99
+                                      ? '99+'
+                                      : '${item.badgeCount}',
+                                  style: const TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                backgroundColor: Colors.redAccent,
+                                child: iconWidget,
+                              )
+                            : iconWidget,
+                        const SizedBox(height: 3),
+                        Text(
+                          item.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: selected
+                                ? FontWeight.w800
+                                : FontWeight.w500,
+                            color: selected ? activeColor : inactiveColor,
+                            letterSpacing: -0.1,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }),
           ),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.key_outlined),
-            activeIcon: Icon(Icons.key),
-            label: 'My Rentals',
-          ),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.payment_outlined),
-            activeIcon: Icon(Icons.payment),
-            label: 'Payments',
-          ),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.favorite_border),
-            activeIcon: Icon(Icons.favorite),
-            label: 'Saved',
-          ),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.person_outline),
-            activeIcon: Icon(Icons.person),
-            label: 'Profile',
-          ),
-          BottomNavigationBarItem(
-            icon: Badge(
-              label: Text('$_unreadNotifications'),
-              isLabelVisible: _unreadNotifications > 0,
-              child: const Icon(Icons.notifications_outlined),
-            ),
-            activeIcon: Badge(
-              label: Text('$_unreadNotifications'),
-              isLabelVisible: _unreadNotifications > 0,
-              child: const Icon(Icons.notifications),
-            ),
-            label: 'Alerts',
-          ),
-        ],
-        currentIndex: _selectedIndex,
-        onTap: _onItemTapped,
-        type: BottomNavigationBarType.fixed,
-        elevation: 16,
+        ),
       ),
     );
   }
@@ -461,328 +605,176 @@ class _TenantOverviewTabState extends State<_TenantOverviewTab> {
         : '--';
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final scaffoldBg = isDark ? const Color(0xFF0F1117) : Colors.white;
+    final cardSurface = isDark ? const Color(0xFF1E1B18) : Colors.white;
+    final subtleBorder = isDark
+        ? Colors.white.withValues(alpha: .08)
+        : Colors.black.withValues(alpha: .06);
+    const brandBrown = Color(0xFF5A3D31);
+    const brandGold = Color(0xFFFFC107);
+    final firstInitial =
+        userName.toString().trim().isNotEmpty
+            ? userName.toString().trim().substring(0, 1).toUpperCase()
+            : 'T';
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(24.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+    return Container(
+      color: scaffoldBg,
+      child: RefreshIndicator(
+        color: brandBrown,
+        onRefresh: _loadDashboardData,
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 18, 16, 28),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Text(
-                  'Welcome back, $userName!',
-                  style: TextStyle(
-                    fontSize: 28,
-                    fontWeight: FontWeight.bold,
-                    color: isDark ? Colors.white : const Color(0xFF1A1A1A),
-                  ),
-                ),
-              ),
-              if (_isPro)
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFC107).withOpacity(0.2),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: const Color(0xFFFFC107)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: const [
-                      Icon(Icons.verified, size: 14, color: Color(0xFFD4A000)),
-                      SizedBox(width: 4),
-                      Text(
-                        'PRO',
-                        style: TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 12,
-                          color: Color(0xFFD4A000),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Manage your rental and payments.',
-            style: TextStyle(
-              fontSize: 16,
-              color: isDark ? Colors.white54 : Colors.black54,
-            ),
-          ),
-          const SizedBox(height: 24),
-
-          OutlinedButton.icon(
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const TenantRentSupportScreen(),
-                ),
-              );
-            },
-            icon: const Icon(Icons.build_circle_outlined),
-            label: const Text('Report issue or payment dispute'),
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size(double.infinity, 48),
-            ),
-          ),
-          const SizedBox(height: 10),
-          OutlinedButton.icon(
-            onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const RentalLeasesScreen(isDealer: false),
-                ),
-              );
-            },
-            icon: const Icon(Icons.file_present_outlined),
-            label: const Text('Digital leases'),
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size(double.infinity, 48),
-            ),
-          ),
-          const SizedBox(height: 16),
-
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xFF5A3D31), Color(0xFF8A6554)],
-              ),
-              borderRadius: BorderRadius.circular(18),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
-                  children: [
-                    Icon(
-                      Icons.savings_outlined,
-                      color: Color(0xFFFFC107),
-                      size: 30,
-                    ),
-                    SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Save for Rent, Stress Less',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 21,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                const Text(
-                  'Never spend your rent money by mistake. Save any amount, build your balance gradually, track your progress, and receive rent reminders.',
-                  style: TextStyle(color: Colors.white, height: 1.45),
-                ),
-                const SizedBox(height: 14),
-                FilledButton.icon(
-                  onPressed: () => context.push('/rent-savings'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFFFFC107),
-                    foregroundColor: const Color(0xFF3E2A22),
-                  ),
-                  icon: const Icon(Icons.arrow_forward),
-                  label: const Text('Start Saving'),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 16),
-
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: const Color(0xFF14171A),
-              borderRadius: BorderRadius.circular(18),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
-                  children: [
-                    Icon(
-                      Icons.local_shipping_outlined,
-                      color: Color(0xFFFFC107),
-                      size: 30,
-                    ),
-                    SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'HouseRent Shifts',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 21,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                const Text(
-                  'Furniture & rental shifting by HouseRent Africa. Request a truck or van, agree a price, and track your shift live.',
-                  style: TextStyle(color: Colors.white70, height: 1.45),
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: () => context.push('/moving'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: const Color(0xFFFFC107),
-                          foregroundColor: const Color(0xFF14171A),
-                        ),
-                        icon: const Icon(Icons.arrow_forward),
-                        label: const Text('Book a shift'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        onPressed: () => context.push('/moving/my-shifts'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: const Color(0xFFFFC107),
-                          side: const BorderSide(color: Color(0xFFFFC107)),
-                        ),
-                        icon: const Icon(Icons.receipt_long_rounded),
-                        label: const Text('My shifts'),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: 24),
-
-          // Summary Cards Row
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final isSmall = constraints.maxWidth < 600;
-              return Wrap(
-                spacing: 16,
-                runSpacing: 16,
+              // Clean Greeting Header
+              Row(
                 children: [
-                  SizedBox(
-                    width: isSmall
-                        ? double.infinity
-                        : (constraints.maxWidth - 32) / 3,
-                    child: _buildInfoCard(
-                      context,
-                      'Current Rental',
-                      currentRental,
-                      Icons.home,
-                      isDark
-                          ? Colors.brown.withOpacity(0.2)
-                          : Colors.brown.shade100,
-                      isDark ? Colors.brown.shade300 : Colors.brown,
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [Color(0xFF422A20), brandBrown],
+                      ),
+                      shape: BoxShape.circle,
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      firstInitial,
+                      style: const TextStyle(
+                        color: brandGold,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 19,
+                      ),
                     ),
                   ),
-                  SizedBox(
-                    width: isSmall
-                        ? double.infinity
-                        : (constraints.maxWidth - 32) / 3,
-                    child: _buildInfoCard(
-                      context,
-                      'Next Due Date',
-                      nextDueDate,
-                      Icons.calendar_today,
-                      isDark
-                          ? Colors.orange.withOpacity(0.2)
-                          : Colors.orange.shade100,
-                      isDark ? Colors.orange.shade300 : Colors.orange,
-                    ),
-                  ),
-                  SizedBox(
-                    width: isSmall
-                        ? double.infinity
-                        : (constraints.maxWidth - 32) / 3,
-                    child: _buildInfoCard(
-                      context,
-                      'Last Payment',
-                      lastPayment,
-                      Icons.account_balance_wallet,
-                      isDark
-                          ? Colors.green.withOpacity(0.2)
-                          : Colors.green.shade100,
-                      isDark ? Colors.green.shade300 : Colors.green,
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
-
-          const SizedBox(height: 24),
-
-          if (!hasRental)
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? Colors.lightBlue.withOpacity(0.1)
-                    : Colors.lightBlue.shade50,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: isDark
-                      ? Colors.lightBlue.withOpacity(0.3)
-                      : Colors.lightBlue.shade100,
-                ),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.info,
-                    color: isDark ? Colors.lightBlueAccent : Colors.lightBlue,
-                    size: 28,
-                  ),
-                  const SizedBox(width: 16),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'No Active Rental Found',
+                          'Welcome back,',
                           style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            color: isDark
-                                ? Colors.lightBlueAccent
-                                : const Color(0xFF005b9f),
-                            fontSize: 16,
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: isDark ? Colors.white60 : Colors.black54,
                           ),
                         ),
-                        const SizedBox(height: 4),
-                        Text.rich(
-                          TextSpan(
-                            text:
-                                'You are not currently linked to any property. Ask your landlord/dealer to add you to their property using your email: ',
+                        const SizedBox(height: 2),
+                        Text(
+                          userName.toString(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 21,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.3,
+                            color: isDark
+                                ? Colors.white
+                                : const Color(0xFF1A1A1A),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (_isPro)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: brandGold.withValues(alpha: .18),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: brandGold.withValues(alpha: .7),
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.verified_rounded,
+                            size: 14,
+                            color: Color(0xFFD4A000),
+                          ),
+                          SizedBox(width: 4),
+                          Text(
+                            'PRO',
                             style: TextStyle(
-                              color: isDark
-                                  ? Colors.white70
-                                  : Colors.blueGrey.shade800,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 11.5,
+                              color: Color(0xFFD4A000),
                             ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+
+              const SizedBox(height: 18),
+
+              // Featured Rent Savings Hero Card
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [Color(0xFF422A20), brandBrown, Color(0xFF7A5647)],
+                  ),
+                  borderRadius: BorderRadius.circular(22),
+                  boxShadow: [
+                    BoxShadow(
+                      color: brandBrown.withValues(alpha: isDark ? .32 : .2),
+                      blurRadius: 18,
+                      offset: const Offset(0, 8),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(9),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: .14),
+                            borderRadius: BorderRadius.circular(13),
+                          ),
+                          child: const Icon(
+                            Icons.savings_rounded,
+                            color: brandGold,
+                            size: 24,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              TextSpan(
-                                text: userEmail,
+                              Text(
+                                'RENT SAVINGS',
                                 style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  color: isDark ? Colors.white : Colors.black87,
+                                  color: brandGold,
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.7,
+                                ),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                'Save for Rent, Stress Less',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 18.5,
+                                  fontWeight: FontWeight.w800,
                                 ),
                               ),
                             ],
@@ -790,128 +782,696 @@ class _TenantOverviewTabState extends State<_TenantOverviewTab> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Keep your rent money separate, build your balance gradually, and auto-pay your landlord when it unlocks.',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13.5,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: () => context.push('/rent-savings'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: brandGold,
+                          foregroundColor: const Color(0xFF2B1B14),
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                        label: const Text(
+                          'Open Rent Savings',
+                          style: TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 14.5,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              const SizedBox(height: 16),
+
+              // Quick Actions Row (Digital Leases & Support/Disputes)
+              Row(
+                children: [
+                  Expanded(
+                    child: _buildQuickActionTile(
+                      context: context,
+                      title: 'Digital Leases',
+                      subtitle: 'View & sign',
+                      icon: Icons.description_outlined,
+                      accent: brandBrown,
+                      cardSurface: cardSurface,
+                      subtleBorder: subtleBorder,
+                      isDark: isDark,
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) =>
+                                const RentalLeasesScreen(isDealer: false),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _buildQuickActionTile(
+                      context: context,
+                      title: 'Rent Support',
+                      subtitle: 'Issues & disputes',
+                      icon: Icons.build_circle_outlined,
+                      accent: Colors.orange.shade800,
+                      cardSurface: cardSurface,
+                      subtleBorder: subtleBorder,
+                      isDark: isDark,
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const TenantRentSupportScreen(),
+                          ),
+                        );
+                      },
+                    ),
                   ),
                 ],
               ),
-            ),
 
-          const SizedBox(height: 40),
+              const SizedBox(height: 18),
 
-          Container(
-            decoration: BoxDecoration(
-              color: Theme.of(context).cardColor,
-              borderRadius: BorderRadius.circular(12),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withOpacity(0.05),
-                  blurRadius: 10,
-                  offset: const Offset(0, 4),
+              // Rental Snapshot Section
+              const Text(
+                'Rental Summary',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.2,
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final isWide = constraints.maxWidth >= 600;
+                  final cards = [
+                    _buildInfoCard(
+                      context,
+                      'Current Rental',
+                      currentRental,
+                      Icons.home_rounded,
+                      brandBrown.withValues(alpha: isDark ? .22 : .1),
+                      isDark ? brandGold : brandBrown,
+                    ),
+                    _buildInfoCard(
+                      context,
+                      'Next Due Date',
+                      nextDueDate,
+                      Icons.calendar_today_rounded,
+                      Colors.orange.withValues(alpha: isDark ? .2 : .12),
+                      Colors.orange.shade700,
+                    ),
+                    _buildInfoCard(
+                      context,
+                      'Last Payment',
+                      lastPayment,
+                      Icons.account_balance_wallet_rounded,
+                      Colors.green.withValues(alpha: isDark ? .2 : .12),
+                      Colors.green.shade700,
+                    ),
+                  ];
+
+                  if (isWide) {
+                    return Row(
+                      children: [
+                        for (int i = 0; i < cards.length; i++) ...[
+                          if (i > 0) const SizedBox(width: 12),
+                          Expanded(child: cards[i]),
+                        ],
+                      ],
+                    );
+                  }
+                  return Column(
+                    children: [
+                      cards[0],
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(child: cards[1]),
+                          const SizedBox(width: 10),
+                          Expanded(child: cards[2]),
+                        ],
+                      ),
+                    ],
+                  );
+                },
+              ),
+
+              if (!hasRental) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? Colors.lightBlue.withValues(alpha: .1)
+                        : const Color(0xFFEEF7FD),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: Colors.lightBlue.withValues(
+                        alpha: isDark ? .28 : .25,
+                      ),
+                    ),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(
+                        Icons.info_outline_rounded,
+                        color: isDark
+                            ? Colors.lightBlueAccent
+                            : const Color(0xFF0277BD),
+                        size: 22,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'No Active Rental Linked',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                color: isDark
+                                    ? Colors.lightBlueAccent
+                                    : const Color(0xFF01579B),
+                                fontSize: 14,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text.rich(
+                              TextSpan(
+                                text:
+                                    'Ask your landlord to add you using your email: ',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  height: 1.35,
+                                  color: isDark
+                                      ? Colors.white70
+                                      : Colors.blueGrey.shade800,
+                                ),
+                                children: [
+                                  TextSpan(
+                                    text: userEmail.toString(),
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w800,
+                                      color: isDark
+                                          ? Colors.white
+                                          : Colors.black87,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.all(20.0),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'Recent Payments',
-                        style: TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      OutlinedButton(
-                        onPressed: () {
-                          // Navigate to payments tab
-                          final state = context
-                              .findAncestorStateOfType<_TenantDashboardState>();
-                          if (state != null) {
-                            state.setState(() {
-                              state._selectedIndex = 2; // Payments tab index
-                            });
-                          }
-                        },
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: Colors.blue,
-                          side: const BorderSide(color: Colors.blue),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                        ),
-                        child: const Text('View History'),
-                      ),
-                    ],
+
+              const SizedBox(height: 18),
+
+              // Services Section
+              const Text(
+                'Services',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.2,
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              // HouseRent Shifts Card
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF171A1E),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: .08),
                   ),
                 ),
-                const Divider(height: 1),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: DataTable(
-                    headingTextStyle: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      color: isDark ? Colors.white : Colors.black87,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(9),
+                          decoration: BoxDecoration(
+                            color: brandGold.withValues(alpha: .15),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(
+                            Icons.local_shipping_rounded,
+                            color: brandGold,
+                            size: 22,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Text(
+                            'HouseRent Shifts',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 17,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    columns: const [
-                      DataColumn(label: Text('MONTH')),
-                      DataColumn(label: Text('AMOUNT')),
-                      DataColumn(label: Text('PROOF')),
-                      DataColumn(label: Text('STATUS')),
-                      DataColumn(label: Text('DATE UPLOADED')),
-                    ],
-                    rows: _payments.take(5).map((payment) {
-                      return DataRow(
-                        cells: [
-                          DataCell(Text(payment['month_year'] ?? 'N/A')),
-                          DataCell(
-                            Text(
-                              '${payment['currency'] ?? 'ZMW'} ${payment['amount'] ?? '0.00'}',
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Request a truck or van for moving, agree on a price, and track your shift live.',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: () => context.push('/moving'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: brandGold,
+                              foregroundColor: const Color(0xFF14171A),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                            icon: const Icon(Icons.arrow_forward_rounded, size: 17),
+                            label: const Text(
+                              'Book Shift',
+                              style: TextStyle(fontWeight: FontWeight.w800),
                             ),
                           ),
-                          DataCell(
-                            payment['proof_file'] != null
-                                ? const Icon(
-                                    Icons.description,
-                                    color: Colors.blue,
-                                  )
-                                : const Text('--'),
-                          ),
-                          DataCell(
-                            Text(
-                              (payment['status'] ?? 'pending')
-                                  .toString()
-                                  .toUpperCase(),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => context.push('/moving/my-shifts'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: brandGold,
+                              side: BorderSide(
+                                color: brandGold.withValues(alpha: .65),
+                              ),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                            icon: const Icon(Icons.receipt_long_rounded, size: 17),
+                            label: const Text(
+                              'My Shifts',
+                              style: TextStyle(fontWeight: FontWeight.w700),
                             ),
                           ),
-                          DataCell(
-                            Text(
-                              payment['created_at']?.substring(0, 10) ?? 'N/A',
-                            ),
-                          ),
-                        ],
-                      );
-                    }).toList(),
-                  ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                if (_payments.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.all(32.0),
-                    child: Center(
-                      child: Text(
-                        'No recent payments.',
+              ),
+
+              const SizedBox(height: 12),
+
+              // House Hunt Chat Card (Clean Surface Style)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(18),
+                decoration: BoxDecoration(
+                  color: cardSurface,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: subtleBorder),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(9),
+                          decoration: BoxDecoration(
+                            color: (isDark ? brandGold : brandBrown)
+                                .withValues(alpha: .12),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(
+                            Icons.forum_rounded,
+                            color: isDark ? brandGold : brandBrown,
+                            size: 22,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        const Expanded(
+                          child: Text(
+                            'House Hunt Chat',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Encrypted private messages with landlords and agents about your House Hunt posts.',
+                      style: TextStyle(
+                        color: isDark ? Colors.white60 : Colors.black54,
+                        fontSize: 13,
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: () {
+                              final dash = context.findAncestorStateOfType<
+                                  _TenantDashboardState>();
+                              if (dash != null) {
+                                dash._onItemTapped(5);
+                              } else {
+                                context.push('/tenant-hunt-chat');
+                              }
+                            },
+                            style: FilledButton.styleFrom(
+                              backgroundColor: isDark ? brandGold : brandBrown,
+                              foregroundColor:
+                                  isDark ? Colors.black87 : Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                            icon: const Icon(Icons.forum_outlined, size: 17),
+                            label: const Text(
+                              'Messages',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => context.push('/tenant-requests'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: isDark ? brandGold : brandBrown,
+                              side: BorderSide(
+                                color: (isDark ? brandGold : brandBrown)
+                                    .withValues(alpha: .45),
+                              ),
+                              padding: const EdgeInsets.symmetric(vertical: 12),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                            icon: const Icon(Icons.campaign_outlined, size: 17),
+                            label: const Text(
+                              'House Hunt',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+
+              const SizedBox(height: 22),
+
+              // Recent Payments Section
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Recent Payments',
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.2,
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      final state = context
+                          .findAncestorStateOfType<_TenantDashboardState>();
+                      if (state != null) {
+                        state.setState(() {
+                          state._selectedIndex = 2; // Payments tab index
+                        });
+                      }
+                    },
+                    style: TextButton.styleFrom(
+                      foregroundColor: isDark ? brandGold : brandBrown,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                    ),
+                    child: const Text(
+                      'View History',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+
+              if (_payments.isEmpty)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: 28,
+                  ),
+                  decoration: BoxDecoration(
+                    color: cardSurface,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: subtleBorder),
+                  ),
+                  child: Column(
+                    children: [
+                      Icon(
+                        Icons.receipt_long_outlined,
+                        size: 34,
+                        color: isDark ? Colors.white38 : Colors.black26,
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        'No recent payments yet.',
                         style: TextStyle(
+                          fontWeight: FontWeight.w600,
                           color: isDark ? Colors.white54 : Colors.black54,
                         ),
                       ),
-                    ),
+                    ],
                   ),
-              ],
-            ),
+                )
+              else
+                ..._payments.take(5).map((payment) {
+                  final status =
+                      (payment['status'] ?? 'pending').toString().toLowerCase();
+                  final statusColor = status == 'approved' || status == 'completed'
+                      ? Colors.green.shade700
+                      : status == 'rejected' || status == 'failed'
+                          ? Colors.red.shade600
+                          : Colors.orange.shade700;
+                  final created = payment['created_at']?.toString() ?? '';
+                  final dateLabel = created.length >= 10
+                      ? created.substring(0, 10)
+                      : (created.isNotEmpty ? created : 'N/A');
+
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: cardSurface,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: subtleBorder),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 42,
+                          height: 42,
+                          decoration: BoxDecoration(
+                            color: statusColor.withValues(
+                              alpha: isDark ? .18 : .1,
+                            ),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(
+                            payment['proof_file'] != null
+                                ? Icons.description_rounded
+                                : Icons.payments_outlined,
+                            color: statusColor,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                (payment['month_year'] ?? 'Rent Payment')
+                                    .toString(),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 14.5,
+                                ),
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                'Uploaded $dateLabel',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: isDark
+                                      ? Colors.white54
+                                      : Colors.black54,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text(
+                              '${payment['currency'] ?? 'ZMW'} ${payment['amount'] ?? '0.00'}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 14,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: statusColor.withValues(
+                                  alpha: isDark ? .2 : .1,
+                                ),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                status.toUpperCase(),
+                                style: TextStyle(
+                                  fontSize: 9.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: statusColor,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+            ],
           ),
-        ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildQuickActionTile({
+    required BuildContext context,
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color accent,
+    required Color cardSurface,
+    required Color subtleBorder,
+    required bool isDark,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: cardSurface,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: subtleBorder),
+          ),
+          child: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(9),
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: isDark ? .2 : .1),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(icon, color: accent, size: 20),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 13.5,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: isDark ? Colors.white54 : Colors.black54,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -926,54 +1486,51 @@ class _TenantOverviewTabState extends State<_TenantOverviewTab> {
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      padding: const EdgeInsets.all(24),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF2C2C2C) : Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.05),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        color: isDark ? const Color(0xFF1E1B18) : Colors.white,
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(
-          color: isDark ? Colors.white12 : Colors.grey.shade100,
+          color: isDark
+              ? Colors.white.withValues(alpha: .08)
+              : Colors.black.withValues(alpha: .06),
         ),
       ),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(10),
             decoration: BoxDecoration(
               color: bgColor,
               borderRadius: BorderRadius.circular(12),
             ),
-            child: Icon(icon, color: iconColor, size: 28),
+            child: Icon(icon, color: iconColor, size: 20),
           ),
-          const SizedBox(width: 16),
+          const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: isDark ? Colors.white54 : Colors.black54,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w500,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 3),
                 Text(
                   value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.bold,
+                    fontSize: 16.5,
+                    fontWeight: FontWeight.w800,
                     color: isDark ? Colors.white : Colors.black87,
                   ),
-                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
@@ -1975,399 +2532,531 @@ class _TenantPaymentsTabState extends State<_TenantPaymentsTab> {
         .toString()
         .trim();
 
-    return Padding(
-      padding: const EdgeInsets.all(24.0),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'Payment History',
-                style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+    final scaffoldBg = isDark ? const Color(0xFF0F1117) : Colors.white;
+    final cardSurface = isDark ? const Color(0xFF1E1B18) : Colors.white;
+    final subtleBorder = isDark
+        ? Colors.white.withValues(alpha: .08)
+        : Colors.black.withValues(alpha: .06);
+    const brandBrown = Color(0xFF5A3D31);
+    const brandGold = Color(0xFFFFC107);
+
+    return Container(
+      color: scaffoldBg,
+      child: RefreshIndicator(
+        color: brandBrown,
+        onRefresh: _loadPayments,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 18, 16, 28),
+          children: [
+            // Header
+            const Text(
+              'Payment History',
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.3,
               ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const TenantRentSupportScreen(),
-                ),
-              );
-            },
-                    icon: const Icon(Icons.support_agent_outlined, size: 18),
-                    label: const Text('Help'),
-                  ),
-                  ElevatedButton.icon(
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Track your rent payments, upload proof, or open a support case.',
+              style: TextStyle(color: secondaryTextColor, fontSize: 13),
+            ),
+            const SizedBox(height: 16),
+
+            // Primary Action Buttons Row
+            Row(
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: FilledButton.icon(
                     onPressed: () => _showMakePaymentDialog(context),
-                    icon: const Icon(Icons.add, size: 18),
+                    icon: const Icon(Icons.add_rounded, size: 20),
                     label: const Text(
                       'Make Payment',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFFFC107),
-                      foregroundColor: Colors.black87,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 20,
-                        vertical: 14,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14.5,
                       ),
+                    ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: isDark ? brandGold : brandBrown,
+                      foregroundColor: isDark ? Colors.black87 : Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: BorderRadius.circular(15),
                       ),
-                      elevation: 0,
                     ),
                   ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Payment dispute or maintenance issue? Tap Help to chat with admin or report a leak.',
-            style: TextStyle(color: secondaryTextColor, fontSize: 13),
-          ),
-          const SizedBox(height: 24),
-
-          if (bankPaymentId.isNotEmpty) ...[
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: colors.primaryContainer.withValues(alpha: 0.45),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: colors.primary.withValues(alpha: 0.35),
                 ),
-              ),
-              child: Row(
-                children: [
-                  Icon(Icons.account_balance_outlined, color: colors.primary),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Bank payment ID',
-                          style: TextStyle(color: colors.onSurfaceVariant),
-                        ),
-                        const SizedBox(height: 3),
-                        SelectableText(
-                          bankPaymentId,
-                          style: const TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 1.4,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          'Use this ID as your reference when paying rent through the bank.',
-                          style: TextStyle(
-                            color: colors.onSurfaceVariant,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Copy bank payment ID',
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: OutlinedButton.icon(
                     onPressed: () {
-                      Clipboard.setData(ClipboardData(text: bankPaymentId));
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Bank payment ID copied.'),
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const TenantRentSupportScreen(),
                         ),
                       );
                     },
-                    icon: const Icon(Icons.copy_outlined),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
-          ],
-
-          Expanded(
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (_premiumContacts.isNotEmpty) ...[
-                    const Text(
-                      'Premium Contact Access (One-Time)',
-                      style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
+                    icon: const Icon(Icons.support_agent_rounded, size: 18),
+                    label: const Text(
+                      'Help',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: cardSurface,
+                      foregroundColor: isDark ? brandGold : brandBrown,
+                      side: BorderSide(
+                        color: (isDark ? brandGold : brandBrown)
+                            .withValues(alpha: .4),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(15),
                       ),
                     ),
-                    const SizedBox(height: 16),
-                    ListView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      itemCount: _premiumContacts.length,
-                      itemBuilder: (context, index) {
-                        final premium = _premiumContacts[index];
-                        final status = premium['status'] ?? 'pending';
+                  ),
+                ),
+              ],
+            ),
 
-                        Color statusColor = Colors.orange;
-                        if (status == 'active' ||
-                            status == 'successful' ||
-                            status == 'approved' ||
-                            status == 'completed')
-                          statusColor = Colors.green;
-                        if (status == 'failed') statusColor = Colors.red;
+            const SizedBox(height: 16),
 
-                        return Card(
-                          margin: const EdgeInsets.only(bottom: 16),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          elevation: 2,
-                          color: Theme.of(context).cardColor,
-                          child: Padding(
-                            padding: const EdgeInsets.all(16.0),
-                            child: Row(
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.all(12),
-                                  decoration: BoxDecoration(
-                                    color: isDark
-                                        ? Colors.amber.withValues(alpha: .16)
-                                        : Colors.amber.shade50,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: const Icon(
-                                    Icons.star,
-                                    color: Colors.amber,
-                                  ),
-                                ),
-                                const SizedBox(width: 16),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      const Text(
-                                        'Tenant Pro Access',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 16,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        'Method: ${premium['payment_type'] ?? 'N/A'} ${premium['operator'] != null ? '(${premium['operator']})' : ''}',
-                                        style: TextStyle(
-                                          color: secondaryTextColor,
-                                          fontSize: 13,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        'Date: ${premium['created_at']?.substring(0, 10) ?? 'N/A'}',
-                                        style: TextStyle(
-                                          color: secondaryTextColor,
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                Column(
-                                  crossAxisAlignment: CrossAxisAlignment.end,
-                                  children: [
-                                    Text(
-                                      'ZMW ${premium['amount_paid'] ?? '5.00'}',
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 4,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: statusColor.withOpacity(0.1),
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Text(
-                                        status.toString().toUpperCase(),
-                                        style: TextStyle(
-                                          color: statusColor,
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
+            // Bank Payment ID Card
+            if (bankPaymentId.isNotEmpty) ...[
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: cardSurface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: (isDark ? brandGold : brandBrown)
+                        .withValues(alpha: .28),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: (isDark ? brandGold : brandBrown)
+                            .withValues(alpha: isDark ? .16 : .1),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        Icons.account_balance_rounded,
+                        color: isDark ? brandGold : brandBrown,
+                        size: 21,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'BANK PAYMENT ID',
+                            style: TextStyle(
+                              color: colors.onSurfaceVariant,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.6,
                             ),
+                          ),
+                          const SizedBox(height: 3),
+                          SelectableText(
+                            bankPaymentId,
+                            style: const TextStyle(
+                              fontSize: 17.5,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 1.2,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Use as your bank transfer reference.',
+                            style: TextStyle(
+                              color: colors.onSurfaceVariant,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    TextButton.icon(
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: bankPaymentId));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Bank payment ID copied.'),
                           ),
                         );
                       },
-                    ),
-                    const SizedBox(height: 24),
-                    const Divider(),
-                    const SizedBox(height: 24),
-                  ],
-
-                  const Text(
-                    'Rent Payments',
-                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      onPressed: () {
-              Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => const TenantRentSupportScreen(),
-                ),
-              );
-            },
-                      icon: const Icon(Icons.support_agent_outlined),
-                      label: const Text('Dispute payment or report maintenance'),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  if (_payments.isEmpty)
-                    Center(
-                      child: Padding(
-                        padding: const EdgeInsets.all(32.0),
-                        child: Text(
-                          'No rent payment history found.',
-                          style: TextStyle(
-                            fontSize: 18,
-                            color: secondaryTextColor,
-                          ),
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      label: const Text(
+                        'Copy',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      style: TextButton.styleFrom(
+                        foregroundColor: isDark ? brandGold : brandBrown,
+                        backgroundColor: (isDark ? brandGold : brandBrown)
+                            .withValues(alpha: .1),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
                         ),
                       ),
-                    )
-                  else
-                    ListView.builder(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      itemCount: _payments.length,
-                      itemBuilder: (context, index) {
-                        final payment = _payments[index];
-                        final status = payment['status'] ?? 'pending';
-
-                        Color statusColor = Colors.orange;
-                        if (status == 'approved') statusColor = Colors.green;
-                        if (status == 'rejected') statusColor = Colors.red;
-
-                        return Card(
-                          margin: const EdgeInsets.only(bottom: 16),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          elevation: 2,
-                          color: Theme.of(context).cardColor,
-                          child: Padding(
-                            padding: const EdgeInsets.all(16.0),
-                            child: Row(
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.all(12),
-                                  decoration: BoxDecoration(
-                                    color: isDark
-                                        ? Colors.blue.withValues(alpha: .16)
-                                        : Colors.blue.shade50,
-                                    shape: BoxShape.circle,
-                                  ),
-                                  child: const Icon(
-                                    Icons.receipt_long,
-                                    color: Colors.blue,
-                                  ),
-                                ),
-                                const SizedBox(width: 16),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        payment['property_title'] ??
-                                            'Property Rent',
-                                        style: const TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 16,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        'Month: ${payment['month_year'] ?? 'N/A'} • Method: ${payment['payment_method'] ?? 'N/A'}',
-                                        style: TextStyle(
-                                          color: secondaryTextColor,
-                                          fontSize: 13,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        'Date: ${payment['created_at']?.substring(0, 10) ?? 'N/A'}',
-                                        style: TextStyle(
-                                          color: secondaryTextColor,
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                Column(
-                                  crossAxisAlignment: CrossAxisAlignment.end,
-                                  children: [
-                                    Text(
-                                      '${payment['currency'] ?? 'ZMW'} ${payment['amount'] ?? '0.00'}',
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 16,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 8),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 4,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: statusColor.withOpacity(0.1),
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: Text(
-                                        status.toString().toUpperCase(),
-                                        style: TextStyle(
-                                          color: statusColor,
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
-                      },
                     ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 20),
+            ],
+
+            // Premium Contact Access Section
+            if (_premiumContacts.isNotEmpty) ...[
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Tenant Pro Access',
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.2,
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: brandGold.withValues(alpha: .18),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      '${_premiumContacts.length}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFFD4A000),
+                      ),
+                    ),
+                  ),
                 ],
               ),
+              const SizedBox(height: 10),
+              ..._premiumContacts.map((premium) {
+                final status =
+                    (premium['status'] ?? 'pending').toString().toLowerCase();
+                final statusColor = (status == 'active' ||
+                        status == 'successful' ||
+                        status == 'approved' ||
+                        status == 'completed')
+                    ? Colors.green.shade700
+                    : status == 'failed'
+                        ? Colors.red.shade600
+                        : Colors.orange.shade700;
+                final created = premium['created_at']?.toString() ?? '';
+                final dateText = created.length >= 10
+                    ? created.substring(0, 10)
+                    : (created.isNotEmpty ? created : 'N/A');
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: cardSurface,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: subtleBorder),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: Colors.amber.withValues(
+                            alpha: isDark ? .18 : .14,
+                          ),
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                        child: const Icon(
+                          Icons.star_rounded,
+                          color: Color(0xFFD4A000),
+                          size: 22,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Tenant Pro Subscription',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 14.5,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              '${premium['payment_type'] ?? 'Payment'}${premium['operator'] != null ? ' (${premium['operator']})' : ''} • $dateText',
+                              style: TextStyle(
+                                color: secondaryTextColor,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            'ZMW ${premium['amount_paid'] ?? '5.00'}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14.5,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: statusColor.withValues(
+                                alpha: isDark ? .2 : .1,
+                              ),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              status.toUpperCase(),
+                              style: TextStyle(
+                                color: statusColor,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 9.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              }),
+              const SizedBox(height: 18),
+            ],
+
+            // Rent Payments Section
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Rent Payments',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.2,
+                  ),
+                ),
+                if (_payments.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: (isDark ? brandGold : brandBrown)
+                          .withValues(alpha: .1),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      '${_payments.length} ${_payments.length == 1 ? 'record' : 'records'}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: isDark ? brandGold : brandBrown,
+                      ),
+                    ),
+                  ),
+              ],
             ),
-          ),
-        ],
+            const SizedBox(height: 10),
+
+            if (_payments.isEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 24,
+                  vertical: 34,
+                ),
+                decoration: BoxDecoration(
+                  color: cardSurface,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: subtleBorder),
+                ),
+                child: Column(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(15),
+                      decoration: BoxDecoration(
+                        color: (isDark ? brandGold : brandBrown)
+                            .withValues(alpha: .1),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        Icons.receipt_long_rounded,
+                        size: 34,
+                        color: isDark ? brandGold : brandBrown,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'No rent payments yet',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Tap Make Payment above to pay rent or upload your proof of payment.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: secondaryTextColor,
+                        fontSize: 13,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              ..._payments.map((payment) {
+                final status =
+                    (payment['status'] ?? 'pending').toString().toLowerCase();
+                final statusColor =
+                    status == 'approved' || status == 'completed'
+                        ? Colors.green.shade700
+                        : status == 'rejected' || status == 'failed'
+                            ? Colors.red.shade600
+                            : Colors.orange.shade700;
+                final created = payment['created_at']?.toString() ?? '';
+                final dateText = created.length >= 10
+                    ? created.substring(0, 10)
+                    : (created.isNotEmpty ? created : 'N/A');
+
+                return Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: cardSurface,
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: subtleBorder),
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 44,
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: statusColor.withValues(
+                            alpha: isDark ? .18 : .1,
+                          ),
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                        child: Icon(
+                          Icons.receipt_long_rounded,
+                          color: statusColor,
+                          size: 21,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              (payment['property_title'] ?? 'Property Rent')
+                                  .toString(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 14.5,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              '${payment['month_year'] ?? 'N/A'} • ${payment['payment_method'] ?? 'Payment'}',
+                              style: TextStyle(
+                                color: secondaryTextColor,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Date: $dateText',
+                              style: TextStyle(
+                                color: secondaryTextColor,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            '${payment['currency'] ?? 'ZMW'} ${payment['amount'] ?? '0.00'}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14.5,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: statusColor.withValues(
+                                alpha: isDark ? .2 : .1,
+                              ),
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: Text(
+                              status.toUpperCase(),
+                              style: TextStyle(
+                                color: statusColor,
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              }),
+          ],
+        ),
       ),
     );
   }
@@ -2610,6 +3299,9 @@ class _TenantProfileTabState extends State<_TenantProfileTab> {
   bool _isLoading = true;
   bool _isSaving = false;
   bool _isPro = false;
+  bool _twoFactorEnabled = false;
+  bool _twoFactorBusy = false;
+  String _twoFactorEmailMasked = '';
   String? _errorMessage;
 
   @override
@@ -2645,12 +3337,24 @@ class _TenantProfileTabState extends State<_TenantProfileTab> {
         // Suppress
       }
 
+      bool twoFactorEnabled = _twoFactorEnabled;
+      String twoFactorEmailMasked = _twoFactorEmailMasked;
+      try {
+        final tfa = await ApiService.getTwoFactorStatus();
+        twoFactorEnabled = tfa['enabled'] == true;
+        twoFactorEmailMasked = (tfa['email_masked'] ?? '').toString();
+      } catch (_) {
+        // Keep defaults if 2FA endpoint is not yet uploaded or offline.
+      }
+
       if (mounted) {
         setState(() {
           _nameController.text = data['name']?.toString() ?? '';
           _emailController.text = data['email']?.toString() ?? '';
           _phoneController.text = data['phone']?.toString() ?? '';
           _isPro = isPro;
+          _twoFactorEnabled = twoFactorEnabled;
+          _twoFactorEmailMasked = twoFactorEmailMasked;
           _isLoading = false;
         });
       }
@@ -2707,6 +3411,71 @@ class _TenantProfileTabState extends State<_TenantProfileTab> {
     }
   }
 
+  Future<void> _toggleTwoFactor(bool enable) async {
+    if (_twoFactorBusy) return;
+    setState(() => _twoFactorBusy = true);
+    try {
+      final res = await ApiService.requestTwoFactorChange(enable: enable);
+      if (!mounted) return;
+      final masked = (res['email_masked'] ?? _twoFactorEmailMasked).toString();
+      if (masked.isNotEmpty) {
+        setState(() => _twoFactorEmailMasked = masked);
+      }
+      setState(() => _twoFactorBusy = false);
+      await _showTwoFactorConfirmSheet(enable: enable, emailMasked: masked);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _twoFactorBusy = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AppError.userMessage(e, fallback: AppError.networkErrorMessage),
+          ),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
+    }
+  }
+
+  Future<void> _showTwoFactorConfirmSheet({
+    required bool enable,
+    required String emailMasked,
+  }) async {
+    final targetEmail =
+        emailMasked.isNotEmpty ? emailMasked : _emailController.text.trim();
+
+    final res = await TwoFactorOtpSheet.show<Map<String, dynamic>>(
+      context: context,
+      title: enable ? 'Enable Two-Factor Auth' : 'Turn Off Two-Factor Auth',
+      subtitle: 'Enter the 6-digit security code we sent to your email',
+      emailBadge: targetEmail,
+      confirmLabel: enable ? 'Confirm & Enable 2FA' : 'Confirm & Turn Off',
+      accentColor: enable ? const Color(0xFF5A3D31) : Colors.orange.shade800,
+      icon: enable ? Icons.verified_user_rounded : Icons.shield_outlined,
+      onConfirm: (code) => ApiService.confirmTwoFactorChange(
+        enable: enable,
+        code: code,
+      ),
+    );
+
+    if (res != null && mounted) {
+      setState(() {
+        _twoFactorEnabled = res['enabled'] == true;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res['message']?.toString() ??
+                (enable
+                    ? 'Two-Factor Authentication enabled.'
+                    : 'Two-Factor Authentication turned off.'),
+          ),
+          backgroundColor: enable ? Colors.green : Colors.orange,
+        ),
+      );
+    }
+  }
+
   @override
   void dispose() {
     _nameController.dispose();
@@ -2729,237 +3498,748 @@ class _TenantProfileTabState extends State<_TenantProfileTab> {
 
     final colors = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final scaffoldBg = isDark ? const Color(0xFF0F1117) : Colors.white;
+    final cardSurface = isDark ? const Color(0xFF1E1B18) : Colors.white;
+    final subtleBorder = isDark
+        ? Colors.white.withValues(alpha: .08)
+        : Colors.black.withValues(alpha: .06);
+    const brandBrown = Color(0xFF5A3D31);
+    const brandGold = Color(0xFFFFC107);
+    final displayName = _nameController.text.trim().isNotEmpty
+        ? _nameController.text.trim()
+        : 'Tenant';
+    final initial = displayName.substring(0, 1).toUpperCase();
 
     return Container(
-      color: Theme.of(context).scaffoldBackgroundColor,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24.0),
-        child: Center(
-          child: Form(
-            key: _formKey,
-            child: Container(
+      color: scaffoldBg,
+      child: RefreshIndicator(
+        color: brandBrown,
+        onRefresh: _fetchProfile,
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 18, 16, 28),
+          child: Center(
+            child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 600),
-              width: double.infinity,
-              padding: const EdgeInsets.all(24),
-              decoration: BoxDecoration(
-                color: Theme.of(context).cardColor,
-                borderRadius: BorderRadius.circular(16),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.05),
-                    blurRadius: 10,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-                border: Border.all(
-                  color: isDark ? Colors.white12 : Colors.grey.shade100,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Profile Settings',
-                          style: TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.bold,
-                          ),
-                          overflow: TextOverflow.ellipsis,
+              child: Form(
+                key: _formKey,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // Profile Hero Header Card
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Color(0xFF422A20),
+                            brandBrown,
+                            Color(0xFF7A5647),
+                          ],
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      if (_isPro)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFFC107).withOpacity(0.2),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(color: const Color(0xFFFFC107)),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: const [
-                              Icon(
-                                Icons.verified,
-                                size: 16,
-                                color: Color(0xFFD4A000),
-                              ),
-                              SizedBox(width: 4),
-                              Text(
-                                'PRO',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  color: Color(0xFFD4A000),
-                                ),
-                              ),
-                            ],
-                          ),
-                        )
-                      else
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? Colors.white.withValues(alpha: .08)
-                                : Colors.grey.shade100,
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: isDark
-                                  ? Colors.white24
-                                  : Colors.grey.shade300,
+                        borderRadius: BorderRadius.circular(22),
+                        boxShadow: [
+                          BoxShadow(
+                            color: brandBrown.withValues(
+                              alpha: isDark ? .32 : .2,
                             ),
+                            blurRadius: 18,
+                            offset: const Offset(0, 8),
                           ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.lock_outline,
-                                size: 16,
-                                color: colors.onSurfaceVariant,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                'Unlock Pro',
-                                style: TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  color: colors.onSurfaceVariant,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 32),
-                  Center(
-                    child: Stack(
-                      children: [
-                        CircleAvatar(
-                          radius: 60,
-                          backgroundColor: isDark
-                              ? Colors.white12
-                              : Colors.grey.shade200,
-                          child: Icon(
-                            Icons.person,
-                            size: 60,
-                            color: colors.onSurfaceVariant,
-                          ),
-                        ),
-                        Positioned(
-                          bottom: 0,
-                          right: 0,
-                          child: Container(
-                            padding: const EdgeInsets.all(8),
-                            decoration: const BoxDecoration(
-                              color: Color(0xFFFFC107),
+                        ],
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 64,
+                            height: 64,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: .16),
                               shape: BoxShape.circle,
-                            ),
-                            child: const Icon(
-                              Icons.camera_alt,
-                              size: 20,
-                              color: Colors.black87,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 32),
-                  const Text(
-                    'Full Name',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 8),
-                  TextFormField(
-                    controller: _nameController,
-                    decoration: InputDecoration(
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      prefixIcon: const Icon(Icons.person_outline),
-                    ),
-                    validator: (value) => value == null || value.isEmpty
-                        ? 'Please enter your name'
-                        : null,
-                  ),
-                  const SizedBox(height: 20),
-                  const Text(
-                    'Email Address',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 8),
-                  TextFormField(
-                    controller: _emailController,
-                    readOnly: true,
-                    decoration: InputDecoration(
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      prefixIcon: const Icon(Icons.email_outlined),
-                      filled: true,
-                      fillColor: isDark
-                          ? colors.surfaceContainerHighest
-                          : Colors.grey.shade50,
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  const Text(
-                    'Phone Number',
-                    style: TextStyle(fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 8),
-                  TextFormField(
-                    controller: _phoneController,
-                    decoration: InputDecoration(
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      prefixIcon: const Icon(Icons.phone_outlined),
-                    ),
-                    keyboardType: TextInputType.phone,
-                    validator: (value) => value == null || value.isEmpty
-                        ? 'Please enter your phone number'
-                        : null,
-                  ),
-                  const SizedBox(height: 32),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: ElevatedButton(
-                      onPressed: _isSaving ? null : _saveProfile,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFFFC107),
-                        foregroundColor: Colors.black87,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      child: _isSaving
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Text(
-                              'Save Changes',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
+                              border: Border.all(
+                                color: brandGold.withValues(alpha: .75),
+                                width: 2,
                               ),
                             ),
+                            alignment: Alignment.center,
+                            child: Text(
+                              initial,
+                              style: const TextStyle(
+                                color: brandGold,
+                                fontSize: 26,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  displayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 19,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  _emailController.text.trim(),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: _isPro
+                                        ? brandGold.withValues(alpha: .22)
+                                        : Colors.white.withValues(alpha: .14),
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: _isPro
+                                          ? brandGold
+                                          : Colors.white24,
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        _isPro
+                                            ? Icons.verified_rounded
+                                            : Icons.person_outline_rounded,
+                                        size: 13,
+                                        color: _isPro
+                                            ? brandGold
+                                            : Colors.white70,
+                                      ),
+                                      const SizedBox(width: 5),
+                                      Text(
+                                        _isPro
+                                            ? 'TENANT PRO'
+                                            : 'STANDARD ACCOUNT',
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w800,
+                                          letterSpacing: 0.5,
+                                          color: _isPro
+                                              ? brandGold
+                                              : Colors.white,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+
+                    const SizedBox(height: 18),
+
+                    // Account Details Form Card
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: cardSurface,
+                        borderRadius: BorderRadius.circular(22),
+                        border: Border.all(color: subtleBorder),
+                        boxShadow: isDark
+                            ? null
+                            : [
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.03),
+                                  blurRadius: 14,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(9),
+                                decoration: BoxDecoration(
+                                  color: brandBrown.withValues(alpha: 0.10),
+                                  borderRadius: BorderRadius.circular(11),
+                                ),
+                                child: Icon(
+                                  Icons.badge_outlined,
+                                  size: 20,
+                                  color: isDark ? brandGold : brandBrown,
+                                ),
+                              ),
+                              const SizedBox(width: 11),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Account Details',
+                                      style: TextStyle(
+                                        fontSize: 15.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Your personal contact information',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: isDark
+                                            ? Colors.white60
+                                            : Colors.black54,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 18),
+                          Text(
+                            'Full Name',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: isDark ? Colors.white70 : Colors.black87,
+                            ),
+                          ),
+                          const SizedBox(height: 7),
+                          TextFormField(
+                            controller: _nameController,
+                            textCapitalization: TextCapitalization.words,
+                            style: const TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            decoration: InputDecoration(
+                              hintText: 'Enter your full name',
+                              hintStyle: TextStyle(
+                                fontWeight: FontWeight.w400,
+                                color: isDark ? Colors.white38 : Colors.black38,
+                              ),
+                              prefixIcon: Icon(
+                                Icons.person_outline_rounded,
+                                size: 20,
+                                color: isDark ? brandGold : brandBrown,
+                              ),
+                              filled: true,
+                              fillColor: isDark
+                                  ? Colors.white.withValues(alpha: 0.05)
+                                  : const Color(0xFFF8F6F3),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 14,
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: BorderSide(color: subtleBorder),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: BorderSide(
+                                  color: isDark ? brandGold : brandBrown,
+                                  width: 1.6,
+                                ),
+                              ),
+                              errorBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: const BorderSide(
+                                  color: Colors.redAccent,
+                                ),
+                              ),
+                              focusedErrorBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: const BorderSide(
+                                  color: Colors.redAccent,
+                                  width: 1.6,
+                                ),
+                              ),
+                            ),
+                            validator: (value) => value == null || value.isEmpty
+                                ? 'Please enter your name'
+                                : null,
+                          ),
+                          const SizedBox(height: 15),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Email Address',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color:
+                                      isDark ? Colors.white70 : Colors.black87,
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.green.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(99),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.verified_rounded,
+                                      size: 12,
+                                      color: Colors.green,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      'Verified',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.green.shade700,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 7),
+                          TextFormField(
+                            controller: _emailController,
+                            readOnly: true,
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                              color: isDark ? Colors.white70 : Colors.black54,
+                            ),
+                            decoration: InputDecoration(
+                              prefixIcon: Icon(
+                                Icons.mail_outline_rounded,
+                                size: 20,
+                                color: isDark ? Colors.white54 : Colors.black45,
+                              ),
+                              suffixIcon: Icon(
+                                Icons.lock_outline_rounded,
+                                size: 17,
+                                color: isDark ? Colors.white38 : Colors.black38,
+                              ),
+                              filled: true,
+                              fillColor: isDark
+                                  ? Colors.white.withValues(alpha: 0.03)
+                                  : const Color(0xFFF2EFEA),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 14,
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: BorderSide(color: subtleBorder),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: BorderSide(color: subtleBorder),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 15),
+                          Text(
+                            'Phone Number',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: isDark ? Colors.white70 : Colors.black87,
+                            ),
+                          ),
+                          const SizedBox(height: 7),
+                          TextFormField(
+                            controller: _phoneController,
+                            keyboardType: TextInputType.phone,
+                            style: const TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            decoration: InputDecoration(
+                              hintText: 'e.g. 0971234567',
+                              hintStyle: TextStyle(
+                                fontWeight: FontWeight.w400,
+                                color: isDark ? Colors.white38 : Colors.black38,
+                              ),
+                              prefixIcon: Icon(
+                                Icons.phone_outlined,
+                                size: 20,
+                                color: isDark ? brandGold : brandBrown,
+                              ),
+                              filled: true,
+                              fillColor: isDark
+                                  ? Colors.white.withValues(alpha: 0.05)
+                                  : const Color(0xFFF8F6F3),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 14,
+                              ),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: BorderSide(color: subtleBorder),
+                              ),
+                              focusedBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: BorderSide(
+                                  color: isDark ? brandGold : brandBrown,
+                                  width: 1.6,
+                                ),
+                              ),
+                              errorBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: const BorderSide(
+                                  color: Colors.redAccent,
+                                ),
+                              ),
+                              focusedErrorBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(14),
+                                borderSide: const BorderSide(
+                                  color: Colors.redAccent,
+                                  width: 1.6,
+                                ),
+                              ),
+                            ),
+                            validator: (value) => value == null || value.isEmpty
+                                ? 'Please enter your phone number'
+                                : null,
+                          ),
+                          const SizedBox(height: 20),
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.icon(
+                              onPressed: _isSaving ? null : _saveProfile,
+                              icon: _isSaving
+                                  ? SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: isDark
+                                            ? Colors.black87
+                                            : Colors.white,
+                                      ),
+                                    )
+                                  : const Icon(Icons.check_rounded, size: 19),
+                              label: Text(
+                                _isSaving ? 'Saving…' : 'Save Changes',
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                              style: FilledButton.styleFrom(
+                                backgroundColor:
+                                    isDark ? brandGold : brandBrown,
+                                foregroundColor:
+                                    isDark ? Colors.black87 : Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 15,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    // Account Security — Two-Factor Authentication (2FA) Card
+                    Container(
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: cardSurface,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: _twoFactorEnabled
+                              ? Colors.green.withValues(alpha: 0.35)
+                              : subtleBorder,
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: (_twoFactorEnabled
+                                          ? Colors.green
+                                          : brandBrown)
+                                      .withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Icon(
+                                  _twoFactorEnabled
+                                      ? Icons.verified_user_rounded
+                                      : Icons.security_rounded,
+                                  color: _twoFactorEnabled
+                                      ? Colors.green
+                                      : (isDark ? brandGold : brandBrown),
+                                  size: 22,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'Two-Factor Auth (2FA)',
+                                      style: TextStyle(
+                                        fontSize: 15.5,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      _twoFactorEnabled
+                                          ? 'Bank-level login protection is active'
+                                          : 'Add a 6-digit email code on sign-in',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: isDark
+                                            ? Colors.white60
+                                            : Colors.black54,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: _twoFactorEnabled
+                                      ? Colors.green.withValues(alpha: 0.15)
+                                      : Colors.grey.withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(99),
+                                ),
+                                child: Text(
+                                  _twoFactorEnabled ? 'Protected' : 'Off',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: _twoFactorEnabled
+                                        ? Colors.green.shade700
+                                        : (isDark
+                                            ? Colors.white70
+                                            : Colors.black54),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            'When enabled, signing in requires both your password and a one-time 6-digit code sent to your email. Even if someone learns your password, they cannot access your account or Rent Savings.',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              height: 1.45,
+                              color: isDark ? Colors.white70 : Colors.black54,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          SizedBox(
+                            width: double.infinity,
+                            child: _twoFactorEnabled
+                                ? OutlinedButton.icon(
+                                    onPressed: _twoFactorBusy
+                                        ? null
+                                        : () => _toggleTwoFactor(false),
+                                    icon: _twoFactorBusy
+                                        ? const SizedBox(
+                                            width: 16,
+                                            height: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.lock_open_rounded,
+                                            size: 18,
+                                          ),
+                                    label: Text(
+                                      _twoFactorBusy
+                                          ? 'Sending code…'
+                                          : 'Turn Off Two-Factor Auth',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: Colors.orange.shade800,
+                                      side: BorderSide(
+                                        color: Colors.orange.withValues(
+                                          alpha: 0.5,
+                                        ),
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 13,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(14),
+                                      ),
+                                    ),
+                                  )
+                                : FilledButton.icon(
+                                    onPressed: _twoFactorBusy
+                                        ? null
+                                        : () => _toggleTwoFactor(true),
+                                    icon: _twoFactorBusy
+                                        ? const SizedBox(
+                                            width: 16,
+                                            height: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: Colors.white,
+                                            ),
+                                          )
+                                        : const Icon(
+                                            Icons.verified_user_rounded,
+                                            size: 18,
+                                          ),
+                                    label: Text(
+                                      _twoFactorBusy
+                                          ? 'Sending code…'
+                                          : 'Enable Two-Factor Auth',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: Colors.green.shade700,
+                                      foregroundColor: Colors.white,
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 13,
+                                      ),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(14),
+                                      ),
+                                    ),
+                                  ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    // Change Password (OTP-Protected) Card
+                    Container(
+                      padding: const EdgeInsets.all(18),
+                      decoration: BoxDecoration(
+                        color: cardSurface,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: subtleBorder),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: brandBrown.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Icon(
+                              Icons.lock_reset_rounded,
+                              color: isDark ? brandGold : brandBrown,
+                              size: 22,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Password Security',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  'Update your password with 6-digit email OTP',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: isDark
+                                        ? Colors.white60
+                                        : Colors.black54,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            onPressed: () async {
+                              final updated = await ChangePasswordSheet.show(
+                                context,
+                              );
+                              if (updated && context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Your password has been updated securely.',
+                                    ),
+                                    backgroundColor: Colors.green,
+                                  ),
+                                );
+                              }
+                            },
+                            style: FilledButton.styleFrom(
+                              backgroundColor: isDark ? brandGold : brandBrown,
+                              foregroundColor:
+                                  isDark ? Colors.black87 : Colors.white,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 10,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                            child: const Text(
+                              'Change',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

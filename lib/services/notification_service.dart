@@ -5,6 +5,9 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'session_storage.dart';
+import 'app_request_signer.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:workmanager/workmanager.dart';
 
 import 'api_service.dart';
@@ -40,6 +43,50 @@ class NotificationService {
   static Timer? _foregroundTimer;
   static bool _isInitialized = false;
   static bool _workManagerInitialized = false;
+  static RealtimeChannel? _houseHuntChannel;
+  static final Set<String> _shownHouseHuntReplyIds = <String>{};
+  static void Function(Map<String, dynamic> data)? _tapHandler;
+  static Map<String, dynamic>? _pendingTapData;
+
+  /// Registers the app-level GoRouter tap handler and flushes any cold-start tap.
+  static void registerTapHandler(
+    void Function(Map<String, dynamic> data) handler,
+  ) {
+    _tapHandler = handler;
+    final pending = _pendingTapData;
+    if (pending != null) {
+      _pendingTapData = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        handler(pending);
+      });
+    }
+  }
+
+  /// Called when the user taps a local or Firebase notification pop-up.
+  static void handleNotificationTapData(Map<String, dynamic> data) {
+    final handler = _tapHandler;
+    if (handler != null) {
+      handler(data);
+    } else {
+      _pendingTapData = Map<String, dynamic>.from(data);
+    }
+  }
+
+  static void _onLocalNotificationTap(NotificationResponse response) {
+    final raw = (response.payload ?? '').trim();
+    if (raw.isEmpty) {
+      handleNotificationTapData(const <String, dynamic>{});
+      return;
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        handleNotificationTapData(Map<String, dynamic>.from(decoded));
+        return;
+      }
+    } catch (_) {}
+    handleNotificationTapData(<String, dynamic>{'raw': raw});
+  }
 
   static Future<void> initialize({bool fromBackground = false}) async {
     if (_isInitialized && !fromBackground) return;
@@ -52,20 +99,122 @@ class NotificationService {
     );
     const settings = InitializationSettings(android: androidInit, iOS: iosInit);
 
-    await _localNotifications.initialize(settings);
+    await _localNotifications.initialize(
+      settings,
+      onDidReceiveNotificationResponse: _onLocalNotificationTap,
+    );
     await _createAndroidChannel();
 
     if (!fromBackground) {
+      try {
+        final launchDetails = await _localNotifications
+            .getNotificationAppLaunchDetails();
+        if (launchDetails?.didNotificationLaunchApp == true &&
+            launchDetails?.notificationResponse != null) {
+          _onLocalNotificationTap(launchDetails!.notificationResponse!);
+        }
+      } catch (_) {}
       await _requestPermissions();
       await _initializeWorkmanager();
       await checkAndShowNewNotifications(seedOnlyIfFirstRun: true);
       await MovingTripNotifier.resumeWatchIfNeeded();
       await startForegroundPolling(interval: const Duration(seconds: 20));
+      _listenHouseHuntReplyBroadcasts();
       _isInitialized = true;
     } else {
       // Background isolate still needs the plugin + channels ready.
       _isInitialized = true;
     }
+  }
+
+  /// Instant in-app pop when someone replies on House Request (any screen).
+  static void _listenHouseHuntReplyBroadcasts() {
+    if (_houseHuntChannel != null) return;
+    try {
+      _houseHuntChannel = Supabase.instance.client.channel('public-requests');
+      _houseHuntChannel!
+          .onBroadcast(
+            event: 'new-comment',
+            callback: (payload) {
+              unawaited(_handleHouseHuntReplyBroadcast(payload));
+            },
+          )
+          .subscribe();
+    } catch (_) {}
+  }
+
+  static Future<void> _handleHouseHuntReplyBroadcast(
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final me = (prefs.getString('user_id') ?? '').trim();
+      if (me.isEmpty) return;
+
+      final senderId = (payload['user_id'] ?? '').toString().trim();
+      if (senderId.isEmpty || senderId == me) return;
+
+      final commentId = (payload['id'] ?? '').toString().trim();
+      if (commentId.isNotEmpty) {
+        if (_shownHouseHuntReplyIds.contains(commentId)) return;
+        _shownHouseHuntReplyIds.add(commentId);
+        if (_shownHouseHuntReplyIds.length > 200) {
+          _shownHouseHuntReplyIds.remove(_shownHouseHuntReplyIds.first);
+        }
+      }
+
+      final notifyRaw = payload['notify_user_ids'];
+      final notifyIds = <String>{};
+      if (notifyRaw is List) {
+        for (final id in notifyRaw) {
+          final s = id.toString().trim();
+          if (s.isNotEmpty) notifyIds.add(s);
+        }
+      }
+
+      final requestOwner =
+          (payload['request_owner_id'] ?? payload['poster_user_id'] ?? '')
+              .toString()
+              .trim();
+      final parentUserId =
+          (payload['parent_user_id'] ?? '').toString().trim();
+
+      final isForMe = notifyIds.contains(me) ||
+          (requestOwner.isNotEmpty && requestOwner == me) ||
+          (parentUserId.isNotEmpty && parentUserId == me);
+      if (!isForMe) return;
+
+      String name = (payload['name'] ?? '').toString().trim();
+      final role = (payload['role'] ?? '').toString();
+      if (name.isEmpty) name = 'Someone';
+      if (role == 'dealer' && !name.contains('Dealer')) {
+        name = '$name (Dealer)';
+      }
+
+      final text = (payload['comment'] ?? '').toString().trim();
+      final parentId = (payload['parent_id'] ?? '').toString().trim();
+      final isReply = parentId.isNotEmpty && parentId != '0';
+      var body = isReply
+          ? 'replied to your message'
+          : 'replied to your house request';
+      if (text.isNotEmpty) {
+        body +=
+            ': ${text.length > 80 ? '${text.substring(0, 77)}...' : text}';
+      }
+
+      await showPushNotification(
+        id: 'house_hunt_reply_${commentId.isEmpty ? DateTime.now().millisecondsSinceEpoch : commentId}',
+        title: name,
+        body: body,
+        data: {
+          'type': 'house_hunt_reply',
+          'request_id': (payload['request_id'] ?? '').toString(),
+          'message': body,
+          'body': body,
+          'title': name,
+        },
+      );
+    } catch (_) {}
   }
 
   /// Safe to call before showing a trip/local alert.
@@ -95,7 +244,7 @@ class NotificationService {
     try {
       // 1. Verify user is a tenant and logged in
       final role = prefs.getString('role') ?? '';
-      final token = prefs.getString('token') ?? '';
+      final token = await SessionStorage.getToken();
       final userId = prefs.getString('user_id') ?? '';
 
       if (token.isEmpty || userId.isEmpty || role == 'dealer') return;
@@ -119,6 +268,10 @@ class NotificationService {
       final propertiesResponse = await http.get(
         Uri.parse(
           'https://houseforrent.site/php_backend/api/properties/index.php?limit=5',
+        ),
+        headers: AppRequestSigner.headers(
+          method: 'GET',
+          path: '/php_backend/api/properties/index.php',
         ),
       );
 
@@ -212,7 +365,7 @@ class NotificationService {
       await _checkForNewListings(prefs);
       // Optimized: only hits API when an active move is watched.
       await MovingTripNotifier.pollWatchedBooking();
-      final token = prefs.getString('token') ?? '';
+      final token = await SessionStorage.getToken();
       final notifications = <dynamic>[];
       final publicNotifications = <dynamic>[];
 
@@ -421,8 +574,14 @@ class NotificationService {
       details,
       payload: jsonEncode({
         'id': idText,
-        'type': n['type'],
-        'booking_id': n['booking_id'],
+        'type': (n['type'] ?? n['notification_type'] ?? n['category'] ?? '').toString(),
+        'event': (n['event'] ?? '').toString(),
+        'request_id': (n['request_id'] ?? '').toString(),
+        'peer_id': (n['peer_id'] ?? n['sender_id'] ?? '').toString(),
+        'property_id': (n['property_id'] ?? '').toString(),
+        'booking_id': (n['booking_id'] ?? '').toString(),
+        'title': title,
+        'body': body,
       }),
     );
   }

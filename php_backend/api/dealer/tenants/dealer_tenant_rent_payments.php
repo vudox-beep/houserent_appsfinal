@@ -1,6 +1,7 @@
 <?php
+require_once __DIR__ . '/../../includes/hr_cors.php';
+if (function_exists('hr_apply_cors')) { hr_apply_cors(); }
 header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
@@ -353,12 +354,32 @@ try {
     $paymentStatement->execute($parameters);
     $payments = $paymentStatement->fetchAll(PDO::FETCH_ASSOC);
 
+    foreach ([
+        __DIR__ . '/../../../../house/includes/hr_verify_doc.php',
+        __DIR__ . '/../../../../includes/hr_verify_doc.php',
+    ] as $__docHelper) {
+        if (is_file($__docHelper)) {
+            require_once $__docHelper;
+            break;
+        }
+    }
+
     foreach ($payments as &$payment) {
-        $payment['proof_url'] = empty($payment['proof_file'])
-            ? null
-            : (strpos($payment['proof_file'], 'http') === 0
-                ? $payment['proof_file']
-                : 'https://houseforrent.site/' . ltrim($payment['proof_file'], '/'));
+        if (empty($payment['proof_file'])) {
+            $payment['proof_url'] = null;
+        } else {
+            $rawProof = (string) $payment['proof_file'];
+            $signedProof = function_exists('hr_verify_doc_url') ? hr_verify_doc_url($rawProof) : '';
+            if ($signedProof !== '') {
+                $payment['proof_url'] = strpos($signedProof, 'http') === 0
+                    ? $signedProof
+                    : ('https://houseforrent.site/' . ltrim($signedProof, '/'));
+            } else {
+                $payment['proof_url'] = strpos($rawProof, 'http') === 0
+                    ? $rawProof
+                    : 'https://houseforrent.site/' . ltrim($rawProof, '/');
+            }
+        }
     }
     unset($payment);
 

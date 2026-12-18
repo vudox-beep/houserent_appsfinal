@@ -32,6 +32,9 @@ class _DealerImageUploadScreenState extends State<DealerImageUploadScreen> {
   String _uploadStatusText = 'Uploading property and media...';
   final ImagePicker _picker = ImagePicker();
   static const int _freeMaxImages = 9;
+  static const int _proMaxImages = 15;
+
+  int get _maxImagesForPlan => _isProUser ? _proMaxImages : _freeMaxImages;
 
   @override
   void initState() {
@@ -181,41 +184,41 @@ class _DealerImageUploadScreenState extends State<DealerImageUploadScreen> {
       // Pick multiple images and optionally a video
       final List<XFile> pickedImages = await _picker.pickMultiImage();
       if (pickedImages.isNotEmpty) {
-        if (!_isProUser) {
-          final currentImages =
-              _existingImageCountAfterRemovals() + _newSelectedImageCount();
-          final allowedRemaining = _freeMaxImages - currentImages;
-          if (allowedRemaining <= 0) {
-            if (mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text(
-                    'Upgrade to Pro to upload 10 or more images. Free accounts can use up to 9 images.',
-                  ),
-                ),
-              );
-            }
-            return;
-          }
-
-          final capped = pickedImages.take(allowedRemaining).toList();
-          setState(() {
-            _selectedFiles.addAll(capped);
-          });
-
-          if (pickedImages.length > capped.length && mounted) {
+        final maxAllowed = _maxImagesForPlan;
+        final currentImages =
+            _existingImageCountAfterRemovals() + _newSelectedImageCount();
+        final allowedRemaining = maxAllowed - currentImages;
+        if (allowedRemaining <= 0) {
+          if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Upgrade to Pro to upload 10 or more images.'),
+              SnackBar(
+                content: Text(
+                  _isProUser
+                      ? 'Paid landlords can upload up to $_proMaxImages images per property.'
+                      : 'Upgrade to Pro to upload up to $_proMaxImages images. Free accounts can use up to $_freeMaxImages images.',
+                ),
               ),
             );
           }
           return;
         }
 
+        final capped = pickedImages.take(allowedRemaining).toList();
         setState(() {
-          _selectedFiles.addAll(pickedImages);
+          _selectedFiles.addAll(capped);
         });
+
+        if (pickedImages.length > capped.length && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                _isProUser
+                    ? 'Maximum of $_proMaxImages images per property reached.'
+                    : 'Upgrade to Pro to upload up to $_proMaxImages images.',
+              ),
+            ),
+          );
+        }
       }
     } catch (e) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -283,12 +286,16 @@ class _DealerImageUploadScreenState extends State<DealerImageUploadScreen> {
           throw Exception('Missing property ID for update');
         }
 
+        final totalImagesAfter =
+            _existingImageCountAfterRemovals() + _newSelectedImageCount();
+        if (totalImagesAfter > _maxImagesForPlan) {
+          throw Exception(
+            _isProUser
+                ? 'Paid landlords can upload a maximum of $_proMaxImages images per property.'
+                : 'Upgrade to Pro to upload up to $_proMaxImages images. Free accounts are limited to $_freeMaxImages.',
+          );
+        }
         if (!_isProUser) {
-          final totalImagesAfter =
-              _existingImageCountAfterRemovals() + _newSelectedImageCount();
-          if (totalImagesAfter > _freeMaxImages) {
-            throw Exception('Upgrade to Pro to upload 10 or more images.');
-          }
           final hasVideo = _selectedFiles.any((f) => _isVideoFilePath(f.path));
           if (hasVideo) {
             throw Exception('Video upload is available on Pro only.');
@@ -349,11 +356,15 @@ class _DealerImageUploadScreenState extends State<DealerImageUploadScreen> {
           Navigator.of(context).pop(true);
         }
       } else {
+        final totalImages = _newSelectedImageCount();
+        if (totalImages > _maxImagesForPlan) {
+          throw Exception(
+            _isProUser
+                ? 'Paid landlords can upload a maximum of $_proMaxImages images per property.'
+                : 'Upgrade to Pro to upload up to $_proMaxImages images. Free accounts are limited to $_freeMaxImages.',
+          );
+        }
         if (!_isProUser) {
-          final totalImages = _newSelectedImageCount();
-          if (totalImages > _freeMaxImages) {
-            throw Exception('Upgrade to Pro to upload 10 or more images.');
-          }
           final hasVideo = _selectedFiles.any((f) => _isVideoFilePath(f.path));
           if (hasVideo) {
             throw Exception('Video upload is available on Pro only.');
@@ -430,199 +441,318 @@ class _DealerImageUploadScreenState extends State<DealerImageUploadScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final pageColor = isDark ? const Color(0xFF121212) : Colors.white;
-    final surfaceColor = isDark ? const Color(0xFF1E1E1E) : Colors.white;
-    final primaryTextColor = isDark ? Colors.white : Colors.black87;
-    final secondaryTextColor = isDark ? Colors.white70 : Colors.black54;
-    final borderColor = isDark ? Colors.white12 : Colors.grey.shade300;
+    final pageColor = isDark ? const Color(0xFF111315) : const Color(0xFFF7F7F9);
+    final surfaceColor = isDark ? const Color(0xFF1B1E22) : Colors.white;
+    final primaryTextColor = isDark ? Colors.white : const Color(0xFF1A1C1E);
+    final secondaryTextColor = isDark ? Colors.white70 : const Color(0xFF6B7280);
+    final borderColor = isDark ? Colors.white12 : const Color(0xFFE5E7EB);
+    const brandBrown = Color(0xFF5A3D31);
+    const brandGold = Color(0xFFFFC107);
+    final totalSelected = _selectedFiles.length + _existingImages.length;
 
     return Scaffold(
       backgroundColor: pageColor,
       appBar: AppBar(
-        title: Text(widget.isEditing ? 'Update Media' : 'Upload Media'),
-        backgroundColor: const Color(0xFF5A3D31),
+        title: Text(
+          widget.isEditing ? 'Update Listing Media' : 'Listing Photos & Video',
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+        ),
+        backgroundColor: brandBrown,
         foregroundColor: Colors.white,
         elevation: 0,
       ),
       body: _isUploading
           ? Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const CircularProgressIndicator(color: Color(0xFFFFC107)),
-                  const SizedBox(height: 16),
-                  Text(
-                    _uploadStatusText,
-                    style: TextStyle(fontSize: 16, color: primaryTextColor),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Please keep the app open until upload finishes.',
-                    style: TextStyle(fontSize: 13, color: secondaryTextColor),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 32),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: surfaceColor,
+                        shape: BoxShape.circle,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.08),
+                            blurRadius: 16,
+                            offset: const Offset(0, 6),
+                          ),
+                        ],
+                      ),
+                      child: const CircularProgressIndicator(color: brandGold),
+                    ),
+                    const SizedBox(height: 20),
+                    Text(
+                      _uploadStatusText,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: primaryTextColor,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Please keep the app open until upload finishes.',
+                      style: TextStyle(fontSize: 13, color: secondaryTextColor),
+                      textAlign: TextAlign.center,
+                    ),
+                  ],
+                ),
               ),
             )
           : Padding(
-              padding: const EdgeInsets.all(24.0),
+              padding: const EdgeInsets.fromLTRB(18, 18, 18, 12),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    'Add Photos & Video',
-                    style: TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.bold,
-                      color: primaryTextColor,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    widget.isEditing
-                        ? 'Add clear photos of the property. The first new photo becomes the cover if no cover exists.'
-                        : 'Upload clear photos of the property. The first image is the cover photo.',
-                    style: TextStyle(color: secondaryTextColor),
-                  ),
-                  const SizedBox(height: 16),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFFF8E1),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: const Color(0xFFFFE082)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text(
-                          'Upload requirements',
-                          style: TextStyle(
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFF5A3D31),
-                          ),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Add Photos & Video',
+                              style: TextStyle(
+                                fontSize: 21,
+                                fontWeight: FontWeight.w800,
+                                color: primaryTextColor,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              widget.isEditing
+                                  ? 'First photo is used as your listing cover.'
+                                  : 'Upload clear room & exterior shots. First photo is your cover.',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: secondaryTextColor,
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 8),
-                        Text(
-                          '• Property photos: rooms, outside, and key areas (JPG/PNG/WEBP).',
-                          style: TextStyle(
-                            color: Colors.brown.shade800,
-                            height: 1.35,
-                          ),
-                        ),
-                        Text(
-                          '• For landlord / verified agent verification (separate screen): NRC or a clear photo of yourself standing at the property.',
-                          style: TextStyle(
-                            color: Colors.brown.shade800,
-                            height: 1.35,
-                          ),
-                        ),
-                        Text(
-                          '• Max about 12MB per file. Uploads are sent in small batches so they stay reliable.',
-                          style: TextStyle(
-                            color: Colors.brown.shade800,
-                            height: 1.35,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  if (_isLoadingPlan)
-                    Padding(
-                      padding: EdgeInsets.only(bottom: 12),
-                      child: Text(
-                        'Checking plan...',
-                        style: TextStyle(color: secondaryTextColor),
                       ),
-                    )
-                  else if (!_isProUser)
-                    Padding(
-                      padding: EdgeInsets.only(bottom: 12),
-                      child: Text(
-                        'Free plan limits: up to 9 images, video is locked. Upgrade to Pro for 10+ images and video.',
-                        style: TextStyle(color: secondaryTextColor),
+                      const SizedBox(width: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: brandBrown.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Text(
+                          '$totalSelected / $_maxImagesForPlan',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: isDark ? brandGold : brandBrown,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  if (!_isLoadingPlan && !_isProUser)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? const Color(0xFF262018)
+                            : const Color(0xFFFFF8E1),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: isDark
+                              ? const Color(0xFF4A3B22)
+                              : const Color(0xFFFFE082),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.workspace_premium_rounded,
+                            size: 18,
+                            color: Color(0xFFB45309),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Free plan: up to 9 photos. Upgrade to Pro for 10+ photos & video tours.',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: isDark
+                                    ? const Color(0xFFFDE68A)
+                                    : const Color(0xFF5A3D31),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
 
                   Row(
                     children: [
                       Expanded(
-                        child: ElevatedButton.icon(
-                          onPressed: _pickFiles,
-                          icon: const Icon(Icons.image),
-                          label: const Text('Add Images'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: isDark
-                                ? const Color(0xFF2C2C2C)
-                                : Colors.grey.shade200,
-                            foregroundColor: primaryTextColor,
-                            padding: const EdgeInsets.symmetric(vertical: 16),
-                            elevation: 0,
+                        child: InkWell(
+                          onTap: _pickFiles,
+                          borderRadius: BorderRadius.circular(14),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: 14,
+                              horizontal: 12,
+                            ),
+                            decoration: BoxDecoration(
+                              color: surfaceColor,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: borderColor),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(8),
+                                  decoration: BoxDecoration(
+                                    color: brandBrown.withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Icon(
+                                    Icons.add_photo_alternate_rounded,
+                                    size: 20,
+                                    color: isDark ? brandGold : brandBrown,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Flexible(
+                                  child: Text(
+                                    'Add Photos',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 14,
+                                      color: primaryTextColor,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                      const SizedBox(width: 16),
+                      const SizedBox(width: 12),
                       Expanded(
-                        child: ElevatedButton.icon(
-                          onPressed: _pickVideo,
-                          icon: const Icon(Icons.video_library),
-                          label: const Text('Add Video'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: isDark
-                                ? (_isProUser
-                                      ? const Color(0xFF2C2C2C)
-                                      : const Color(0xFF242424))
-                                : (_isProUser
-                                      ? Colors.grey.shade200
-                                      : Colors.grey.shade300),
-                            foregroundColor: isDark && !_isProUser
-                                ? Colors.white54
-                                : primaryTextColor,
-                            padding: const EdgeInsets.symmetric(vertical: 16),
-                            elevation: 0,
+                        child: InkWell(
+                          onTap: _pickVideo,
+                          borderRadius: BorderRadius.circular(14),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: 14,
+                              horizontal: 12,
+                            ),
+                            decoration: BoxDecoration(
+                              color: surfaceColor,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: borderColor),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(8),
+                                  decoration: BoxDecoration(
+                                    color: (_isProUser
+                                            ? brandBrown
+                                            : Colors.grey)
+                                        .withValues(alpha: 0.12),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Icon(
+                                    _isProUser
+                                        ? Icons.videocam_rounded
+                                        : Icons.lock_outline_rounded,
+                                    size: 20,
+                                    color: _isProUser
+                                        ? (isDark ? brandGold : brandBrown)
+                                        : secondaryTextColor,
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Flexible(
+                                  child: Text(
+                                    'Add Video',
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                      fontSize: 14,
+                                      color: _isProUser
+                                          ? primaryTextColor
+                                          : secondaryTextColor,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 18),
 
                   if (widget.isEditing) ...[
-                    Text(
-                      'Current Images:',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: primaryTextColor,
-                      ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Current Photos',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: primaryTextColor,
+                          ),
+                        ),
+                        if (_existingImages.isNotEmpty)
+                          Text(
+                            '${_existingImages.length} saved',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: secondaryTextColor,
+                            ),
+                          ),
+                      ],
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     if (_isLoadingExisting)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 12.0),
-                        child: CircularProgressIndicator(
-                          color: Color(0xFFFFC107),
-                        ),
+                        child: CircularProgressIndicator(color: brandGold),
                       )
                     else if (_existingImages.isEmpty)
                       Padding(
-                        padding: EdgeInsets.only(bottom: 12.0),
+                        padding: const EdgeInsets.only(bottom: 12.0),
                         child: Text(
-                          'No existing images found for this listing.',
+                          'No saved photos yet.',
                           style: TextStyle(color: secondaryTextColor),
                         ),
                       )
                     else
                       SizedBox(
-                        height: 130,
+                        height: 112,
                         child: GridView.builder(
                           scrollDirection: Axis.horizontal,
                           gridDelegate:
                               const SliverGridDelegateWithFixedCrossAxisCount(
                                 crossAxisCount: 1,
-                                mainAxisSpacing: 12,
+                                mainAxisSpacing: 10,
                                 childAspectRatio: 1,
                               ),
                           itemCount: _existingImages.length,
@@ -634,7 +764,7 @@ class _DealerImageUploadScreenState extends State<DealerImageUploadScreen> {
                               children: [
                                 Container(
                                   decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(8),
+                                    borderRadius: BorderRadius.circular(12),
                                     border: Border.all(color: borderColor),
                                   ),
                                   clipBehavior: Clip.antiAlias,
@@ -644,47 +774,48 @@ class _DealerImageUploadScreenState extends State<DealerImageUploadScreen> {
                                     errorBuilder: (context, _, __) =>
                                         const Center(
                                           child: Icon(
-                                            Icons.image_not_supported,
+                                            Icons.image_not_supported_outlined,
                                           ),
                                         ),
                                   ),
                                 ),
                                 if (image['is_main'] == true)
                                   Positioned(
-                                    top: 4,
-                                    left: 4,
+                                    bottom: 6,
+                                    left: 6,
                                     child: Container(
                                       padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 2,
+                                        horizontal: 7,
+                                        vertical: 3,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: const Color(0xFFFFC107),
-                                        borderRadius: BorderRadius.circular(4),
+                                        color: brandGold,
+                                        borderRadius: BorderRadius.circular(6),
                                       ),
                                       child: const Text(
-                                        'Current Cover',
+                                        'Cover',
                                         style: TextStyle(
                                           fontSize: 10,
-                                          fontWeight: FontWeight.bold,
+                                          fontWeight: FontWeight.w800,
+                                          color: Colors.black87,
                                         ),
                                       ),
                                     ),
                                   ),
                                 Positioned(
-                                  top: 4,
-                                  right: 4,
+                                  top: 6,
+                                  right: 6,
                                   child: GestureDetector(
                                     onTap: () => _removeExistingImage(image),
                                     child: Container(
-                                      padding: const EdgeInsets.all(2),
+                                      padding: const EdgeInsets.all(4),
                                       decoration: const BoxDecoration(
                                         color: Colors.black54,
                                         shape: BoxShape.circle,
                                       ),
                                       child: const Icon(
                                         Icons.close,
-                                        size: 16,
+                                        size: 14,
                                         color: Colors.white,
                                       ),
                                     ),
@@ -699,35 +830,51 @@ class _DealerImageUploadScreenState extends State<DealerImageUploadScreen> {
                   ],
 
                   if (_selectedFiles.isNotEmpty) ...[
-                    Text(
-                      'Selected Files:',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        color: primaryTextColor,
-                      ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          widget.isEditing ? 'New Media to Upload' : 'Selected Media',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: primaryTextColor,
+                          ),
+                        ),
+                        Text(
+                          '${_selectedFiles.length} item${_selectedFiles.length == 1 ? '' : 's'}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: secondaryTextColor,
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
                     Expanded(
                       child: GridView.builder(
                         gridDelegate:
                             const SliverGridDelegateWithFixedCrossAxisCount(
                               crossAxisCount: 3,
-                              crossAxisSpacing: 12,
-                              mainAxisSpacing: 12,
+                              crossAxisSpacing: 10,
+                              mainAxisSpacing: 10,
                             ),
                         itemCount: _selectedFiles.length,
                         itemBuilder: (context, index) {
                           final file = _selectedFiles[index];
+                          final lower = file.path.toLowerCase();
                           final isVideo =
-                              file.path.toLowerCase().endsWith('.mp4') ||
-                              file.path.toLowerCase().endsWith('.mov');
+                              lower.endsWith('.mp4') ||
+                              lower.endsWith('.mov') ||
+                              lower.endsWith('.m4v');
 
                           return Stack(
                             fit: StackFit.expand,
                             children: [
                               Container(
                                 decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(8),
+                                  color: surfaceColor,
+                                  borderRadius: BorderRadius.circular(12),
                                   border: Border.all(color: borderColor),
                                 ),
                                 clipBehavior: Clip.antiAlias,
@@ -735,15 +882,26 @@ class _DealerImageUploadScreenState extends State<DealerImageUploadScreen> {
                                     ? Container(
                                         color: isDark
                                             ? Colors.white10
-                                            : Colors.black12,
-                                        child: Center(
-                                          child: Icon(
-                                            Icons.videocam,
-                                            size: 40,
-                                            color: isDark
-                                                ? Colors.white70
-                                                : Colors.black54,
-                                          ),
+                                            : const Color(0xFF1F2937),
+                                        child: const Column(
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            Icon(
+                                              Icons.play_circle_fill_rounded,
+                                              size: 34,
+                                              color: brandGold,
+                                            ),
+                                            SizedBox(height: 4),
+                                            Text(
+                                              'Video',
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: Colors.white,
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       )
                                     : Image.file(
@@ -753,40 +911,41 @@ class _DealerImageUploadScreenState extends State<DealerImageUploadScreen> {
                               ),
                               if (index == 0 && !isVideo)
                                 Positioned(
-                                  top: 4,
-                                  left: 4,
+                                  bottom: 6,
+                                  left: 6,
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(
-                                      horizontal: 6,
-                                      vertical: 2,
+                                      horizontal: 7,
+                                      vertical: 3,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: const Color(0xFFFFC107),
-                                      borderRadius: BorderRadius.circular(4),
+                                      color: brandGold,
+                                      borderRadius: BorderRadius.circular(6),
                                     ),
                                     child: const Text(
                                       'Cover',
                                       style: TextStyle(
                                         fontSize: 10,
-                                        fontWeight: FontWeight.bold,
+                                        fontWeight: FontWeight.w800,
+                                        color: Colors.black87,
                                       ),
                                     ),
                                   ),
                                 ),
                               Positioned(
-                                top: 4,
-                                right: 4,
+                                top: 6,
+                                right: 6,
                                 child: GestureDetector(
                                   onTap: () => _removeFile(index),
                                   child: Container(
-                                    padding: const EdgeInsets.all(2),
+                                    padding: const EdgeInsets.all(4),
                                     decoration: const BoxDecoration(
                                       color: Colors.black54,
                                       shape: BoxShape.circle,
                                     ),
                                     child: const Icon(
                                       Icons.close,
-                                      size: 16,
+                                      size: 14,
                                       color: Colors.white,
                                     ),
                                   ),
@@ -799,25 +958,51 @@ class _DealerImageUploadScreenState extends State<DealerImageUploadScreen> {
                     ),
                   ] else
                     Expanded(
-                      child: Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.photo_library_outlined,
-                              size: 64,
-                              color: Colors.grey.shade300,
-                            ),
-                            const SizedBox(height: 16),
-                            Text(
-                              'No media selected yet',
-                              style: TextStyle(
-                                color: isDark
-                                    ? Colors.white54
-                                    : Colors.grey.shade500,
+                      child: InkWell(
+                        onTap: _pickFiles,
+                        borderRadius: BorderRadius.circular(16),
+                        child: Container(
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: surfaceColor,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: borderColor),
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(16),
+                                decoration: BoxDecoration(
+                                  color: brandBrown.withValues(alpha: 0.08),
+                                  shape: BoxShape.circle,
+                                ),
+                                child: Icon(
+                                  Icons.add_a_photo_outlined,
+                                  size: 36,
+                                  color: isDark ? brandGold : brandBrown,
+                                ),
                               ),
-                            ),
-                          ],
+                              const SizedBox(height: 14),
+                              Text(
+                                'No photos selected yet',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                  color: primaryTextColor,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Tap here to pick property photos (JPG, PNG, WEBP)',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: secondaryTextColor,
+                                ),
+                                textAlign: TextAlign.center,
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -827,18 +1012,13 @@ class _DealerImageUploadScreenState extends State<DealerImageUploadScreen> {
       bottomNavigationBar: _isUploading
           ? null
           : Container(
-              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
               decoration: BoxDecoration(
                 color: surfaceColor,
-                border: Border(
-                  top: BorderSide(
-                    color: isDark ? Colors.white12 : Colors.grey.shade200,
-                  ),
-                ),
+                border: Border(top: BorderSide(color: borderColor)),
               ),
               child: SafeArea(
                 child: Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
                   children: [
                     OutlinedButton(
                       onPressed: () => Navigator.pop(context),
@@ -846,39 +1026,48 @@ class _DealerImageUploadScreenState extends State<DealerImageUploadScreen> {
                         foregroundColor: primaryTextColor,
                         side: BorderSide(color: borderColor),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 24,
-                          vertical: 16,
+                          horizontal: 22,
+                          vertical: 15,
                         ),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(4),
+                          borderRadius: BorderRadius.circular(12),
                         ),
                       ),
-                      child: const Text('Back'),
+                      child: const Text(
+                        'Back',
+                        style: TextStyle(fontWeight: FontWeight.w600),
+                      ),
                     ),
-                    const SizedBox(width: 16),
-                    ElevatedButton(
-                      onPressed: (!widget.isEditing && _selectedFiles.isEmpty)
-                          ? null
-                          : _submitProperty,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(
-                          0xFFFFC107,
-                        ), // Yellow theme for final action
-                        foregroundColor: Colors.black87,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 32,
-                          vertical: 16,
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ElevatedButton(
+                        onPressed: (!widget.isEditing && _selectedFiles.isEmpty)
+                            ? null
+                            : _submitProperty,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: brandGold,
+                          foregroundColor: Colors.black87,
+                          disabledBackgroundColor: isDark
+                              ? Colors.white12
+                              : Colors.grey.shade300,
+                          disabledForegroundColor: isDark
+                              ? Colors.white54
+                              : Colors.black45,
+                          padding: const EdgeInsets.symmetric(vertical: 15),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          elevation: 0,
                         ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(4),
+                        child: Text(
+                          widget.isEditing
+                              ? 'Update Property'
+                              : 'Publish Property',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15,
+                          ),
                         ),
-                        elevation: 0,
-                      ),
-                      child: Text(
-                        widget.isEditing
-                            ? 'Update Property'
-                            : 'Publish Property',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
                       ),
                     ),
                   ],

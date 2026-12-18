@@ -11,14 +11,16 @@ import 'package:geolocator/geolocator.dart';
 import 'package:go_router/go_router.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/session_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../main.dart';
 import '../services/api_service.dart';
+import '../services/country_preference.dart';
 import '../services/notification_service.dart';
 import '../utils/legal_navigation.dart';
 import '../screens/legal_document_screen.dart';
+import '../widgets/nav_badges.dart';
 import '../widgets/skeleton_loader.dart';
-import 'driver/driver_dashboard.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -40,6 +42,7 @@ class _HomeScreenState extends State<HomeScreen> {
   String _appVersionLabel = 'Version --';
   int _publicNotifBadgeCount = 0;
   int _houseHuntBadgeCount = 0;
+  String _selectedCountry = CountryPreference.defaultCountry;
   final TextEditingController _searchController = TextEditingController();
   final GlobalKey<HomeSlidingBannerState> _bannerKey =
       GlobalKey<HomeSlidingBannerState>();
@@ -50,12 +53,23 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _checkLoginStatus();
-    _loadProperties();
+    _initCountryAndProperties();
     _loadAppVersion();
     _loadPublicNotificationBadgeCount();
     _refreshPublicNotificationBadgeCount();
     _loadHouseHuntBadgeCount();
     _maybeShowWhatsNewPopup();
+  }
+
+  Future<void> _initCountryAndProperties() async {
+    final saved = await CountryPreference.getCountry();
+    if (mounted) setState(() => _selectedCountry = saved);
+    // First launch only: try GPS country (e.g. Zimbabwe) without blocking UI.
+    final detected = await CountryPreference.maybeDetectAndSave();
+    if (detected != null && mounted) {
+      setState(() => _selectedCountry = detected);
+    }
+    await _loadProperties();
   }
 
   Future<void> _maybeShowWhatsNewPopup() async {
@@ -82,9 +96,7 @@ class _HomeScreenState extends State<HomeScreen> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         child: Container(
           padding: const EdgeInsets.all(24),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
-          ),
+          decoration: BoxDecoration(borderRadius: BorderRadius.circular(24)),
           child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -149,16 +161,23 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 24),
                 // Footer text
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 12,
+                  ),
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF2C2C2C) : Colors.grey.shade100,
+                    color: isDark
+                        ? const Color(0xFF2C2C2C)
+                        : Colors.grey.shade100,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Row(
                     children: [
-                      Icon(Icons.waving_hand_rounded,
-                          color: Colors.amber.shade600, size: 20),
+                      Icon(
+                        Icons.waving_hand_rounded,
+                        color: Colors.amber.shade600,
+                        size: 20,
+                      ),
                       const SizedBox(width: 12),
                       Expanded(
                         child: Text(
@@ -221,11 +240,7 @@ class _HomeScreenState extends State<HomeScreen> {
             color: isDark ? const Color(0xFF2C2C2C) : Colors.grey.shade100,
             shape: BoxShape.circle,
           ),
-          child: Icon(
-            icon,
-            color: const Color(0xFFFFC107),
-            size: 20,
-          ),
+          child: Icon(icon, color: const Color(0xFFFFC107), size: 20),
         ),
         const SizedBox(width: 16),
         Expanded(
@@ -302,11 +317,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _loadProperties({bool shuffle = false}) async {
     try {
-      final properties = await ApiService.fetchProperties();
+      final countryFilter = await CountryPreference.getCountryFilterParam();
+      final query = <String, String>{};
+      if (countryFilter.isNotEmpty) query['country'] = countryFilter;
+
+      final properties = await ApiService.fetchProperties(
+        query.isEmpty ? null : query,
+      );
 
       // Hide properties whose dealer subscription is inactive/expired (defensive frontend filter).
       final now = DateTime.now();
       final zedBineTypes = ['salon', 'gadget', 'mechanic', 'other_service'];
+      final countryLower = countryFilter.toLowerCase();
 
       final filtered = properties.where((p) {
         final type = (p['property_type'] ?? p['type'] ?? '')
@@ -315,6 +337,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
         // Filter out Zed Bine properties from the home screen
         if (zedBineTypes.contains(type)) return false;
+
+        if (countryLower.isNotEmpty) {
+          final propCountry = (p['country'] ?? '')
+              .toString()
+              .trim()
+              .toLowerCase();
+          if (propCountry.isNotEmpty &&
+              propCountry != countryLower &&
+              !propCountry.startsWith(countryLower)) {
+            return false;
+          }
+        }
 
         final status =
             (p['dealer_subscription_status'] ??
@@ -358,6 +392,176 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _pickCountry() async {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(18)),
+      ),
+      builder: (ctx) {
+        final countries = [
+          CountryPreference.allCountriesLabel,
+          ...CountryPreference.africanCountries,
+        ];
+        return SafeArea(
+          child: SizedBox(
+            height: MediaQuery.sizeOf(ctx).height * 0.72,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const SizedBox(height: 10),
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade400,
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Show homes in',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                            color: isDark ? Colors.white : Colors.black87,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () async {
+                          Navigator.pop(ctx);
+                          await _detectCountryNow();
+                        },
+                        icon: const Icon(Icons.my_location, size: 18),
+                        label: const Text('Use my location'),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Text(
+                    'Pick a country to only see listings from there (e.g. Zimbabwe).',
+                    style: TextStyle(
+                      color: isDark ? Colors.white70 : Colors.black54,
+                      fontSize: 13,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: ListView.builder(
+                    itemCount: countries.length,
+                    itemBuilder: (_, i) {
+                      final c = countries[i];
+                      final selected = c == _selectedCountry;
+                      return ListTile(
+                        leading: Icon(
+                          selected ? Icons.check_circle : Icons.public_outlined,
+                          color: selected
+                              ? const Color(0xFFFFC107)
+                              : (isDark ? Colors.white54 : Colors.black45),
+                        ),
+                        title: Text(
+                          c,
+                          style: TextStyle(
+                            fontWeight: selected
+                                ? FontWeight.w800
+                                : FontWeight.w500,
+                            color: isDark ? Colors.white : Colors.black87,
+                          ),
+                        ),
+                        onTap: () => Navigator.pop(ctx, c),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (chosen == null || chosen == _selectedCountry) return;
+    await CountryPreference.setCountry(chosen);
+    if (!mounted) return;
+    setState(() {
+      _selectedCountry = chosen;
+      _isLoading = true;
+    });
+    await _loadProperties(shuffle: true);
+  }
+
+  Future<void> _detectCountryNow() async {
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Turn on location to detect country')),
+        );
+        return;
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Location permission is required')),
+        );
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.low,
+          timeLimit: Duration(seconds: 10),
+        ),
+      );
+      final guessed = CountryPreference.countryFromLatLng(
+        pos.latitude,
+        pos.longitude,
+      );
+      if (guessed == null) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not detect country — please select one'),
+          ),
+        );
+        return;
+      }
+      await CountryPreference.setCountry(guessed);
+      if (!mounted) return;
+      setState(() {
+        _selectedCountry = guessed;
+        _isLoading = true;
+      });
+      await _loadProperties(shuffle: true);
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Showing homes in $guessed')));
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not detect your country')),
+      );
+    }
+  }
+
   List<dynamic> _latestProperties() {
     // If it has been shuffled via refresh, return as is.
     // We can detect if it's shuffled by just skipping the sort if we want the "exchange" to reflect.
@@ -365,9 +569,99 @@ class _HomeScreenState extends State<HomeScreen> {
     return _properties;
   }
 
+  String _homeListingPurpose(dynamic property) {
+    if (property is! Map) return '';
+
+    final type = (property['property_type'] ?? property['type'] ?? '')
+        .toString()
+        .toLowerCase();
+    final purpose = (property['purpose'] ?? property['listing_purpose'] ?? '')
+        .toString()
+        .toLowerCase()
+        .trim();
+
+    if (purpose.contains('sale') || purpose == 'sell') return 'sale';
+    if (purpose.contains('rent')) return 'rent';
+    if (purpose.isNotEmpty) return purpose;
+    return type.contains('land') ? 'sale' : 'rent';
+  }
+
+  Widget _buildPurposeListingsSection({
+    required String title,
+    required String purpose,
+  }) {
+    final properties = _properties
+        .where((property) => _homeListingPurpose(property) == purpose)
+        .take(5)
+        .toList();
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 24.0),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 16.0, right: 8.0),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => context.go(
+                    '/search-results${_countrySearchQuery(purpose: purpose)}',
+                  ),
+                  child: const Text(
+                    'View All',
+                    style: TextStyle(
+                      color: Color(0xFFFFC107),
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+          if (_isLoading)
+            const SkeletonPropertyCarousel(height: 310)
+          else if (properties.isEmpty)
+            SizedBox(
+              height: 100,
+              child: Center(child: Text('No ${title.toLowerCase()} available')),
+            )
+          else
+            SizedBox(
+              height: 310,
+              child: ListView.builder(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                itemCount: properties.length,
+                itemBuilder: (context, index) => Container(
+                  width: MediaQuery.of(context).size.width * 0.75 > 320
+                      ? 320
+                      : MediaQuery.of(context).size.width * 0.75,
+                  margin: const EdgeInsets.only(right: 16.0, bottom: 8.0),
+                  child: PropertyCard(
+                    property: properties[index],
+                    isFeatured: false,
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _checkLoginStatus() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token');
+    final token = await SessionStorage.getToken();
     final role = prefs.getString('role');
 
     if (token != null && token.isNotEmpty) {
@@ -407,10 +701,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_userRole == 'dealer') {
       context.go('/dealer-dashboard');
     } else if (_userRole == 'driver') {
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const DriverDashboard()),
-        (_) => false,
-      );
+      context.go('/driver-dashboard');
     } else {
       context.go('/tenant-dashboard');
     }
@@ -487,10 +778,7 @@ class _HomeScreenState extends State<HomeScreen> {
         } else if (_userRole == 'dealer') {
           context.go('/dealer-dashboard');
         } else if (_userRole == 'driver') {
-          Navigator.of(context).pushAndRemoveUntil(
-            MaterialPageRoute(builder: (_) => const DriverDashboard()),
-            (_) => false,
-          );
+          context.go('/driver-dashboard');
         }
       } else {
         _showLoginRequiredPopup();
@@ -513,10 +801,7 @@ class _HomeScreenState extends State<HomeScreen> {
         if (_userRole == 'dealer') {
           context.go('/dealer-dashboard');
         } else if (_userRole == 'driver') {
-          Navigator.of(context).pushAndRemoveUntil(
-            MaterialPageRoute(builder: (_) => const DriverDashboard()),
-            (_) => false,
-          );
+          context.go('/driver-dashboard');
         } else {
           context.go('/tenant-dashboard', extra: {'tab': 3});
         }
@@ -528,12 +813,63 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _submitHomeSearch() {
     final raw = _searchController.text.trim();
-    if (raw.isEmpty) {
+    final params = <String, String>{};
+    if (raw.isNotEmpty) params['location'] = raw;
+    if (_selectedCountry != CountryPreference.allCountriesLabel) {
+      params['country'] = _selectedCountry;
+    }
+    if (params.isEmpty) {
       context.go('/search-results');
       return;
     }
-    context.go('/search-results?location=${Uri.encodeComponent(raw)}');
+    final qs = params.entries
+        .map((e) => '${e.key}=${Uri.encodeComponent(e.value)}')
+        .join('&');
+    context.go('/search-results?$qs');
   }
+
+  String _countrySearchQuery({
+    String? type,
+    String? purpose,
+    String? featured,
+  }) {
+    final params = <String, String>{};
+    if (_selectedCountry != CountryPreference.allCountriesLabel) {
+      params['country'] = _selectedCountry;
+    }
+    if (type != null && type.isNotEmpty) params['type'] = type;
+    if (purpose != null && purpose.isNotEmpty) params['purpose'] = purpose;
+    if (featured != null && featured.isNotEmpty) params['featured'] = featured;
+    if (params.isEmpty) return '';
+    return '?${params.entries.map((e) => '${e.key}=${Uri.encodeComponent(e.value)}').join('&')}';
+  }
+
+  bool get _isAllCountries =>
+      _selectedCountry == CountryPreference.allCountriesLabel;
+
+  String get _heroTitle => _isAllCountries
+      ? 'Find Your Perfect Home in Africa'
+      : 'Find Your Perfect Home in $_selectedCountry';
+
+  String get _heroSubtitle => _isAllCountries
+      ? 'Discover apartments, houses, and properties for rent across Africa.'
+      : 'Discover apartments, houses, and properties for rent across $_selectedCountry.';
+
+  String get _whyChooseTitle => _isAllCountries
+      ? 'Built for finding homes across Africa'
+      : 'Built for finding homes in $_selectedCountry';
+
+  String get _coverageLine => _isAllCountries
+      ? 'Homes and services across Africa.'
+      : 'Homes and services across $_selectedCountry and beyond.';
+
+  String get _landlordPitch => _isAllCountries
+      ? 'List your properties and reach thousands of potential tenants across Africa.'
+      : 'List your properties and reach thousands of potential tenants across $_selectedCountry.';
+
+  String get _footerTagline => _isAllCountries
+      ? 'Find Your Perfect Home in Africa'
+      : 'Find Your Perfect Home in $_selectedCountry';
 
   Future<void> _openNearMeMap() async {
     if (!mounted) return;
@@ -694,9 +1030,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.fromLTRB(20, 22, 20, 18),
-                  decoration: const BoxDecoration(
-                    color: Color(0xFFFFC107),
-                  ),
+                  decoration: const BoxDecoration(color: Color(0xFFFFC107)),
                   child: Column(
                     children: [
                       Container(
@@ -849,9 +1183,9 @@ class _HomeScreenState extends State<HomeScreen> {
                             foregroundColor: titleColor,
                             side: BorderSide(
                               color: isDark
-                                  ? const Color(0xFFFFC107).withValues(
-                                      alpha: 0.65,
-                                    )
+                                  ? const Color(
+                                      0xFFFFC107,
+                                    ).withValues(alpha: 0.65)
                                   : const Color(0xFFD4A017),
                               width: 1.4,
                             ),
@@ -952,80 +1286,22 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildNotificationIcon({required bool active, Color? iconColor}) {
-    final icon = Icon(
-      active ? Icons.notifications : Icons.notifications_none,
+    return NavBadgeIcon(
+      icon: Icons.notifications_none,
+      activeIcon: Icons.notifications,
+      active: active,
+      count: _publicNotifBadgeCount,
       color: iconColor,
-    );
-    if (_publicNotifBadgeCount <= 0) return icon;
-
-    final badgeText = _publicNotifBadgeCount > 99
-        ? '99+'
-        : _publicNotifBadgeCount.toString();
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        icon,
-        Positioned(
-          right: -8,
-          top: -6,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-            decoration: BoxDecoration(
-              color: Colors.red.shade600,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            constraints: const BoxConstraints(minWidth: 16, minHeight: 14),
-            child: Text(
-              badgeText,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 9,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ),
-      ],
     );
   }
 
   Widget _buildHouseHuntIcon({required bool active, Color? iconColor}) {
-    final icon = Icon(
-      active ? Icons.campaign : Icons.campaign_outlined,
+    return NavBadgeIcon(
+      icon: Icons.campaign_outlined,
+      activeIcon: Icons.campaign,
+      active: active,
+      count: _houseHuntBadgeCount,
       color: iconColor,
-    );
-    if (_houseHuntBadgeCount <= 0) return icon;
-
-    final badgeText = _houseHuntBadgeCount > 99
-        ? '99+'
-        : _houseHuntBadgeCount.toString();
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        icon,
-        Positioned(
-          right: -8,
-          top: -6,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-            decoration: BoxDecoration(
-              color: Colors.red.shade600,
-              borderRadius: BorderRadius.circular(10),
-            ),
-            constraints: const BoxConstraints(minWidth: 16, minHeight: 14),
-            child: Text(
-              badgeText,
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 9,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-        ),
-      ],
     );
   }
 
@@ -1038,11 +1314,17 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final narrow = MediaQuery.sizeOf(context).width < 420;
+    final brandColor = isDark ? const Color(0xFFFFC107) : Colors.white;
 
     return Scaffold(
       appBar: AppBar(
+        titleSpacing: 12,
         title: AppBrand(
-          textColor: isDark ? const Color(0xFFFFC107) : Colors.white,
+          textColor: brandColor,
+          compact: narrow,
+          logoSize: narrow ? 28 : 34,
+          fontSize: narrow ? 16 : 20,
         ),
         elevation: 0,
         backgroundColor: isDark
@@ -1052,23 +1334,58 @@ class _HomeScreenState extends State<HomeScreen> {
               ), // Use dark mode color or the primary button yellow
         centerTitle: false,
         actions: [
-          if (_isLoggedIn)
-            Padding(
-              padding: const EdgeInsets.only(right: 4.0),
-              child: TextButton.icon(
-                onPressed: _navigateToDashboard,
-                icon: Icon(
-                  Icons.person,
-                  color: isDark ? const Color(0xFFFFC107) : Colors.white,
+          Padding(
+            padding: const EdgeInsets.only(right: 2),
+            child: InkWell(
+              onTap: _pickCountry,
+              borderRadius: BorderRadius.circular(20),
+              child: Container(
+                margin: const EdgeInsets.symmetric(vertical: 10),
+                padding: EdgeInsets.symmetric(
+                  horizontal: narrow ? 8 : 10,
+                  vertical: 4,
                 ),
-                label: Text(
-                  'Hi, ${_userName.split(' ').first}',
-                  style: TextStyle(
-                    color: isDark ? const Color(0xFFFFC107) : Colors.white,
-                    fontWeight: FontWeight.bold,
-                  ),
+                decoration: BoxDecoration(
+                  color: Colors.black.withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: brandColor.withOpacity(0.55)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.public, size: 15, color: brandColor),
+                    if (!narrow) ...[
+                      const SizedBox(width: 4),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 72),
+                        child: Text(
+                          _selectedCountry ==
+                                  CountryPreference.allCountriesLabel
+                              ? 'All'
+                              : _selectedCountry,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: brandColor,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                    ],
+                    Icon(Icons.expand_more, size: 16, color: brandColor),
+                  ],
                 ),
               ),
+            ),
+          ),
+          if (_isLoggedIn)
+            IconButton(
+              tooltip: _userName.isNotEmpty
+                  ? 'Hi, ${_userName.split(' ').first}'
+                  : 'Account',
+              onPressed: _navigateToDashboard,
+              icon: Icon(Icons.person, color: brandColor),
             ),
           Padding(
             padding: const EdgeInsets.only(right: 4.0),
@@ -1109,10 +1426,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     );
                   } else if (value == 'privacy') {
-                    openLegalDocument(
-                      context,
-                      type: LegalDocumentType.privacy,
-                    );
+                    openLegalDocument(context, type: LegalDocumentType.privacy);
                   }
                 },
                 itemBuilder: (BuildContext context) => [
@@ -1257,624 +1571,680 @@ class _HomeScreenState extends State<HomeScreen> {
                 physics: const AlwaysScrollableScrollPhysics(),
                 child: Column(
                   children: [
-              // Hero Section
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.only(
-                  top: 80,
-                  bottom: 0,
-                ), // Removed horizontal padding and bottom padding to let slider touch edges
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFF9C4), // Fallback color
-                  image: DecorationImage(
-                    image: const NetworkImage(
-                      'https://images.unsplash.com/photo-1512917774080-9991f1c4c750?q=80&w=2070&auto=format&fit=crop',
-                    ), // Modern real estate image
-                    fit: BoxFit.cover,
-                    colorFilter: ColorFilter.mode(
-                      Colors.black.withOpacity(0.5),
-                      BlendMode.darken,
-                    ), // Dark overlay for text readability
-                  ),
-                ),
-                child: Column(
-                  children: [
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 20),
-                      child: Text(
-                        'Find Your Perfect Home in Zambia',
-                        style: TextStyle(
-                          fontSize: 40,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
+                    // Hero Section
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.only(
+                        top: 80,
+                        bottom: 0,
+                      ), // Removed horizontal padding and bottom padding to let slider touch edges
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFF9C4), // Fallback color
+                        image: DecorationImage(
+                          image: const NetworkImage(
+                            'https://images.unsplash.com/photo-1512917774080-9991f1c4c750?q=80&w=2070&auto=format&fit=crop',
+                          ), // Modern real estate image
+                          fit: BoxFit.cover,
+                          colorFilter: ColorFilter.mode(
+                            Colors.black.withOpacity(0.5),
+                            BlendMode.darken,
+                          ), // Dark overlay for text readability
                         ),
-                        textAlign: TextAlign.center,
+                      ),
+                      child: Column(
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            child: Text(
+                              _heroTitle,
+                              key: ValueKey('hero-$_selectedCountry'),
+                              style: const TextStyle(
+                                fontSize: 40,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            child: Text(
+                              _heroSubtitle,
+                              key: ValueKey('hero-sub-$_selectedCountry'),
+                              style: const TextStyle(
+                                fontSize: 18,
+                                color: Colors.white70,
+                              ),
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          Center(
+                            child: Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                onTap: _openNearMeMap,
+                                borderRadius: BorderRadius.circular(999),
+                                child: Ink(
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFFC107),
+                                    borderRadius: BorderRadius.circular(999),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Colors.black.withValues(
+                                          alpha: 0.18,
+                                        ),
+                                        blurRadius: 8,
+                                        offset: const Offset(0, 3),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 8,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: const [
+                                        Icon(
+                                          Icons.near_me,
+                                          size: 15,
+                                          color: Colors.black87,
+                                        ),
+                                        SizedBox(width: 6),
+                                        Text(
+                                          'Near Me',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w800,
+                                            color: Colors.black87,
+                                            letterSpacing: 0.2,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 20),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 20),
+                            child: Container(
+                              width: 600,
+                              decoration: BoxDecoration(
+                                color: isDark
+                                    ? const Color(0xFF1C2029)
+                                    : Colors.white,
+                                borderRadius: BorderRadius.circular(18),
+                                border: Border.all(
+                                  color: isDark
+                                      ? Colors.white.withOpacity(0.10)
+                                      : const Color(0xFFE2E8F0),
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withOpacity(
+                                      isDark ? 0.25 : 0.08,
+                                    ),
+                                    blurRadius: 16,
+                                    offset: const Offset(0, 6),
+                                  ),
+                                ],
+                              ),
+                              child: TextField(
+                                controller: _searchController,
+                                onSubmitted: (_) => _submitHomeSearch(),
+                                style: TextStyle(
+                                  color: isDark
+                                      ? Colors.white
+                                      : const Color(0xFF0F172A),
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                                decoration: InputDecoration(
+                                  hintText: 'Search city, area, or property...',
+                                  hintStyle: TextStyle(
+                                    color: isDark
+                                        ? Colors.white54
+                                        : const Color(0xFF94A3B8),
+                                    fontSize: 14,
+                                  ),
+                                  prefixIcon: Icon(
+                                    Icons.search_rounded,
+                                    color: isDark
+                                        ? Colors.white70
+                                        : const Color(0xFF64748B),
+                                  ),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(18),
+                                    borderSide: BorderSide.none,
+                                  ),
+                                  enabledBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(18),
+                                    borderSide: BorderSide.none,
+                                  ),
+                                  focusedBorder: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(18),
+                                    borderSide: BorderSide.none,
+                                  ),
+                                  filled: true,
+                                  fillColor: isDark
+                                      ? const Color(0xFF1C2029)
+                                      : Colors.white,
+                                  suffixIcon: Padding(
+                                    padding: const EdgeInsets.all(5.0),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          icon: Icon(
+                                            Icons.tune_rounded,
+                                            color: isDark
+                                                ? Colors.white70
+                                                : const Color(0xFF334155),
+                                          ),
+                                          onPressed: () {
+                                            context.go('/advanced-search');
+                                          },
+                                          tooltip: 'Advanced Search',
+                                        ),
+                                        ElevatedButton(
+                                          onPressed: _submitHomeSearch,
+                                          style: ElevatedButton.styleFrom(
+                                            elevation: 0,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 10,
+                                            ),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                            ),
+                                          ),
+                                          child: const Text('Search'),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(
+                            height: 40,
+                          ), // Increased spacing before slider
+                          // Category Slider touching the edges
+                          SizedBox(
+                            width: double.infinity,
+                            height:
+                                54, // Slightly taller for better touch target
+                            child: Builder(
+                              builder: (context) {
+                                final categories = [
+                                  'Zed Bine',
+                                  'For Rent',
+                                  'For Sale',
+                                  'Boarding Houses',
+                                  'Apartment',
+                                  'Wedding Lodges',
+                                  'Studios',
+                                  'Land for Sale',
+                                ];
+
+                                // Optionally merge with dynamically found categories if needed
+                                final dynamicCats = _properties
+                                    .map(
+                                      (p) =>
+                                          (p['property_type'] ??
+                                                  p['type'] ??
+                                                  '')
+                                              .toString(),
+                                    )
+                                    .where(
+                                      (e) =>
+                                          e.trim().isNotEmpty &&
+                                          !categories.contains(e),
+                                    )
+                                    .toSet()
+                                    .toList();
+
+                                categories.addAll(dynamicCats);
+                                return ListView.separated(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                  ),
+                                  scrollDirection: Axis.horizontal,
+                                  itemCount: categories.length,
+                                  separatorBuilder: (_, __) =>
+                                      const SizedBox(width: 12),
+                                  itemBuilder: (context, index) {
+                                    final label = categories[index];
+                                    return InkWell(
+                                      onTap: () {
+                                        if (label == 'Zed Bine') {
+                                          context.push('/zed-bine');
+                                          return;
+                                        }
+                                        String paramType = '';
+                                        String paramPurpose = '';
+
+                                        if (label == 'Boarding Houses') {
+                                          paramType = 'boarding_house';
+                                        } else if (label == 'Wedding Lodges') {
+                                          paramType = 'wedding_lodge';
+                                        } else if (label == 'For Rent') {
+                                          paramPurpose = 'rent';
+                                        } else if (label == 'For Sale') {
+                                          paramPurpose = 'sale';
+                                        } else if (label == 'Land for Sale') {
+                                          paramType = 'land';
+                                          paramPurpose = 'sale';
+                                        } else if (label == 'Apartment') {
+                                          paramType = 'apartment';
+                                        } else if (label == 'Studios') {
+                                          paramType = 'studio';
+                                        } else {
+                                          paramType = label
+                                              .toLowerCase()
+                                              .replaceAll(' ', '_');
+                                        }
+
+                                        context.go(
+                                          '/search-results${_countrySearchQuery(type: paramType, purpose: paramPurpose)}',
+                                        );
+                                      },
+                                      borderRadius: BorderRadius.circular(24),
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(24),
+                                        child: BackdropFilter(
+                                          filter: ImageFilter.blur(
+                                            sigmaX: 10,
+                                            sigmaY: 10,
+                                          ),
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 20,
+                                              vertical: 10,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: Colors.black.withOpacity(
+                                                0.3,
+                                              ), // Dark translucent glass effect
+                                              borderRadius:
+                                                  BorderRadius.circular(24),
+                                              border: Border.all(
+                                                color: Colors.white.withOpacity(
+                                                  0.2,
+                                                ),
+                                              ),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                if (label == 'Zed Bine')
+                                                  const Icon(
+                                                    Icons.handyman,
+                                                    size: 16,
+                                                    color: Color(0xFFFFC107),
+                                                  )
+                                                else
+                                                  const Icon(
+                                                    Icons.category_outlined,
+                                                    size: 16,
+                                                    color: Colors.white,
+                                                  ),
+                                                const SizedBox(width: 8),
+                                                Text(
+                                                  label,
+                                                  style: TextStyle(
+                                                    fontWeight: FontWeight.w600,
+                                                    color: label == 'Zed Bine'
+                                                        ? const Color(
+                                                            0xFFFFC107,
+                                                          )
+                                                        : Colors.white,
+                                                    fontSize: 14,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                );
+                              },
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 20),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 20),
-                      child: Text(
-                        'Discover apartments, houses, and properties for rent across Zambia and the continent.',
-                        style: TextStyle(fontSize: 18, color: Colors.white70),
-                        textAlign: TextAlign.center,
+
+                    // Video Walkthrough CTA (compact, close to listings)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    Center(
-                      child: Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          onTap: _openNearMeMap,
-                          borderRadius: BorderRadius.circular(999),
-                          child: Ink(
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [Color(0xFF121212), Color(0xFF2B2B2B)],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        ),
+                        borderRadius: BorderRadius.circular(16),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.2),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(8),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFFFC107),
-                              borderRadius: BorderRadius.circular(999),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.18),
-                                  blurRadius: 8,
-                                  offset: const Offset(0, 3),
+                              color: const Color(0xFFFFC107).withOpacity(0.2),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Icon(
+                              Icons.ondemand_video,
+                              color: Color(0xFFFFC107),
+                              size: 20,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          const Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  'House Reels',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14.5,
+                                  ),
+                                ),
+                                SizedBox(height: 2),
+                                Text(
+                                  'Watch listings in short videos',
+                                  style: TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 12,
+                                  ),
                                 ),
                               ],
                             ),
-                            child: Padding(
+                          ),
+                          ElevatedButton.icon(
+                            onPressed: () =>
+                                context.push('/video-walkthroughs'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFFFC107),
+                              foregroundColor: Colors.black,
                               padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
+                                horizontal: 12,
                                 vertical: 8,
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: const [
-                                  Icon(
-                                    Icons.near_me,
-                                    size: 15,
-                                    color: Colors.black87,
-                                  ),
-                                  SizedBox(width: 6),
-                                  Text(
-                                    'Near Me',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w800,
-                                      color: Colors.black87,
-                                      letterSpacing: 0.2,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                              minimumSize: const Size(0, 34),
                             ),
+                            icon: const Icon(
+                              Icons.play_arrow_rounded,
+                              size: 18,
+                            ),
+                            label: const Text('Watch'),
                           ),
-                        ),
+                        ],
                       ),
                     ),
-                    const SizedBox(height: 20),
+
+                    // Featured Properties Section
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      child: Container(
-                        width: 600,
-                        decoration: BoxDecoration(
-                          color: isDark
-                              ? const Color(0xFF2C2C2C)
-                              : Colors.white,
-                          borderRadius: BorderRadius.circular(16),
-                          boxShadow: const [
-                            BoxShadow(
-                              color: Colors.black12,
-                              blurRadius: 10,
-                              offset: Offset(0, 5),
+                      padding: const EdgeInsets.fromLTRB(0, 12, 0, 24),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(
+                              left: 16.0,
+                              right: 8.0,
                             ),
-                          ],
-                        ),
-                        child: TextField(
-                          controller: _searchController,
-                          onSubmitted: (_) => _submitHomeSearch(),
-                          style: TextStyle(
-                            color: isDark ? Colors.white : Colors.black87,
-                          ),
-                          decoration: InputDecoration(
-                            hintText: 'Search by location...',
-                            hintStyle: TextStyle(
-                              color: isDark ? Colors.white54 : Colors.black54,
-                            ),
-                            prefixIcon: Icon(
-                              Icons.search,
-                              color: isDark ? Colors.white70 : Colors.black54,
-                            ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(16),
-                              borderSide: BorderSide.none,
-                            ),
-                            filled: true,
-                            fillColor: isDark
-                                ? const Color(0xFF2C2C2C)
-                                : Colors.white,
-                            suffixIcon: Padding(
-                              padding: const EdgeInsets.all(4.0),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    icon: Icon(
-                                      Icons.tune,
-                                      color: isDark
-                                          ? Colors.white70
-                                          : Colors.black87,
-                                    ),
-                                    onPressed: () {
-                                      context.go('/advanced-search');
-                                    },
-                                    tooltip: 'Advanced Search',
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'Featured Properties',
+                                  style: TextStyle(
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.bold,
                                   ),
-                                  ElevatedButton(
-                                    onPressed: _submitHomeSearch,
-                                    style: ElevatedButton.styleFrom(
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                    ),
-                                    child: const Text('Search'),
+                                ),
+                                TextButton(
+                                  onPressed: () => context.go(
+                                    '/search-results${_countrySearchQuery(featured: '1')}',
                                   ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(
-                      height: 40,
-                    ), // Increased spacing before slider
-                    // Category Slider touching the edges
-                    SizedBox(
-                      width: double.infinity,
-                      height: 54, // Slightly taller for better touch target
-                      child: Builder(
-                        builder: (context) {
-                          final categories = [
-                            'Zed Bine',
-                            'For Rent',
-                            'For Sale',
-                            'Boarding Houses',
-                            'Apartment',
-                            'Wedding Lodges',
-                            'Studios',
-                            'Land for Sale',
-                          ];
-
-                          // Optionally merge with dynamically found categories if needed
-                          final dynamicCats = _properties
-                              .map(
-                                (p) => (p['property_type'] ?? p['type'] ?? '')
-                                    .toString(),
-                              )
-                              .where(
-                                (e) =>
-                                    e.trim().isNotEmpty &&
-                                    !categories.contains(e),
-                              )
-                              .toSet()
-                              .toList();
-
-                          categories.addAll(dynamicCats);
-                          return ListView.separated(
-                            padding: const EdgeInsets.symmetric(horizontal: 16),
-                            scrollDirection: Axis.horizontal,
-                            itemCount: categories.length,
-                            separatorBuilder: (_, __) =>
-                                const SizedBox(width: 12),
-                            itemBuilder: (context, index) {
-                              final label = categories[index];
-                              return InkWell(
-                                onTap: () {
-                                  if (label == 'Zed Bine') {
-                                    context.push('/zed-bine');
-                                    return;
-                                  }
-                                  String paramType = '';
-                                  String paramPurpose = '';
-
-                                  if (label == 'Boarding Houses') {
-                                    paramType = 'boarding_house';
-                                  } else if (label == 'Wedding Lodges') {
-                                    paramType = 'wedding_lodge';
-                                  } else if (label == 'For Rent') {
-                                    paramPurpose = 'rent';
-                                  } else if (label == 'For Sale') {
-                                    paramPurpose = 'sale';
-                                  } else if (label == 'Land for Sale') {
-                                    paramType = 'land';
-                                    paramPurpose = 'sale';
-                                  } else if (label == 'Apartment') {
-                                    paramType = 'apartment';
-                                  } else if (label == 'Studios') {
-                                    paramType = 'studio';
-                                  } else {
-                                    paramType = label.toLowerCase().replaceAll(
-                                      ' ',
-                                      '_',
-                                    );
-                                  }
-
-                                  String query = '';
-                                  if (paramType.isNotEmpty) {
-                                    query += 'type=$paramType';
-                                  }
-                                  if (paramPurpose.isNotEmpty) {
-                                    if (query.isNotEmpty) query += '&';
-                                    query += 'purpose=$paramPurpose';
-                                  }
-
-                                  context.go(
-                                    '/search-results${query.isNotEmpty ? '?$query' : ''}',
-                                  );
-                                },
-                                borderRadius: BorderRadius.circular(24),
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(24),
-                                  child: BackdropFilter(
-                                    filter: ImageFilter.blur(
-                                      sigmaX: 10,
-                                      sigmaY: 10,
-                                    ),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 20,
-                                        vertical: 10,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black.withOpacity(
-                                          0.3,
-                                        ), // Dark translucent glass effect
-                                        borderRadius: BorderRadius.circular(24),
-                                        border: Border.all(
-                                          color: Colors.white.withOpacity(0.2),
-                                        ),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          if (label == 'Zed Bine')
-                                            const Icon(
-                                              Icons.handyman,
-                                              size: 16,
-                                              color: Color(0xFFFFC107),
-                                            )
-                                          else
-                                            const Icon(
-                                              Icons.category_outlined,
-                                              size: 16,
-                                              color: Colors.white,
-                                            ),
-                                          const SizedBox(width: 8),
-                                          Text(
-                                            label,
-                                            style: TextStyle(
-                                              fontWeight: FontWeight.w600,
-                                              color: label == 'Zed Bine'
-                                                  ? const Color(0xFFFFC107)
-                                                  : Colors.white,
-                                              fontSize: 14,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
+                                  child: const Text(
+                                    'View All',
+                                    style: TextStyle(
+                                      color: Color(0xFFFFC107),
+                                      fontWeight: FontWeight.bold,
                                     ),
                                   ),
                                 ),
-                              );
-                            },
-                          );
-                        },
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          if (_isLoading)
+                            const SkeletonPropertyCarousel(height: 310)
+                          else if (_properties
+                              .where((p) => p['is_featured']?.toString() == '1')
+                              .isEmpty)
+                            const SizedBox(
+                              height: 100,
+                              child: Center(
+                                child: Text('No featured properties available'),
+                              ),
+                            )
+                          else
+                            SizedBox(
+                              height:
+                                  310, // Matching the height for consistency
+                              child: ListView.builder(
+                                scrollDirection: Axis.horizontal,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16.0,
+                                ), // Touch edge a bit
+                                itemCount: _properties
+                                    .where(
+                                      (p) =>
+                                          p['is_featured']?.toString() == '1',
+                                    )
+                                    .length,
+                                itemBuilder: (context, index) {
+                                  final featuredProps = _properties
+                                      .where(
+                                        (p) =>
+                                            p['is_featured']?.toString() == '1',
+                                      )
+                                      .toList();
 
-              // Video Walkthrough CTA (compact, close to listings)
-              Container(
-                width: double.infinity,
-                margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    colors: [Color(0xFF121212), Color(0xFF2B2B2B)],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.2),
-                      blurRadius: 10,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFFC107).withOpacity(0.2),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Icon(
-                        Icons.ondemand_video,
-                        color: Color(0xFFFFC107),
-                        size: 20,
+                                  return Container(
+                                    width:
+                                        MediaQuery.of(context).size.width *
+                                                0.75 >
+                                            320
+                                        ? 320 // Max width for larger screens
+                                        : MediaQuery.of(context).size.width *
+                                              0.75, // Make cards wider (75% of screen width)
+                                    margin: const EdgeInsets.only(
+                                      right: 16.0,
+                                      bottom: 8.0,
+                                    ), // Tighter margin
+                                    child: PropertyCard(
+                                      property: featuredProps[index],
+                                      isFeatured: true,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    const Expanded(
+
+                    // Latest Listings Section
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 24.0),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            'House Reels',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 14.5,
+                          Padding(
+                            padding: const EdgeInsets.only(
+                              left: 16.0,
+                              right: 8.0,
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'Latest Listings',
+                                  style: TextStyle(
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () => context.go(
+                                    '/search-results${_countrySearchQuery()}',
+                                  ),
+                                  child: const Text(
+                                    'View All',
+                                    style: TextStyle(
+                                      color: Color(0xFFFFC107),
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                          SizedBox(height: 2),
-                          Text(
-                            'Watch listings in short videos',
-                            style: TextStyle(
-                              color: Colors.white70,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    ElevatedButton.icon(
-                      onPressed: () => context.push('/video-walkthroughs'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFFFC107),
-                        foregroundColor: Colors.black,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        minimumSize: const Size(0, 34),
-                      ),
-                      icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                      label: const Text('Watch'),
-                    ),
-                  ],
-                ),
-              ),
-
-              // Featured Properties Section
-              Padding(
-                padding: const EdgeInsets.fromLTRB(0, 12, 0, 24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(left: 16.0, right: 8.0),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text(
-                            'Featured Properties',
-                            style: TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: () =>
-                                context.go('/search-results?featured=1'),
-                            child: const Text(
-                              'View All',
-                              style: TextStyle(
-                                color: Color(0xFFFFC107),
-                                fontWeight: FontWeight.bold,
+                          const SizedBox(height: 16),
+                          if (_isLoading)
+                            const SkeletonPropertyCarousel(height: 310)
+                          else if (_properties.isEmpty)
+                            const SizedBox(
+                              height: 280,
+                              child: Center(
+                                child: Text('No properties available'),
                               ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    if (_isLoading)
-                      const SkeletonPropertyCarousel(height: 310)
-                    else if (_properties
-                        .where((p) => p['is_featured']?.toString() == '1')
-                        .isEmpty)
-                      const SizedBox(
-                        height: 100,
-                        child: Center(
-                          child: Text('No featured properties available'),
-                        ),
-                      )
-                    else
-                      SizedBox(
-                        height: 310, // Matching the height for consistency
-                        child: ListView.builder(
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16.0,
-                          ), // Touch edge a bit
-                          itemCount: _properties
-                              .where((p) => p['is_featured']?.toString() == '1')
-                              .length,
-                          itemBuilder: (context, index) {
-                            final featuredProps = _properties
-                                .where(
-                                  (p) => p['is_featured']?.toString() == '1',
-                                )
-                                .toList();
-
-                            return Container(
-                              width:
-                                  MediaQuery.of(context).size.width * 0.75 > 320
-                                  ? 320 // Max width for larger screens
-                                  : MediaQuery.of(context).size.width *
-                                        0.75, // Make cards wider (75% of screen width)
-                              margin: const EdgeInsets.only(
-                                right: 16.0,
-                                bottom: 8.0,
-                              ), // Tighter margin
-                              child: PropertyCard(
-                                property: featuredProps[index],
-                                isFeatured: true,
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-
-              // Latest Listings Section
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 24.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(left: 16.0, right: 8.0),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text(
-                            'Latest Listings',
-                            style: TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: () => context.go('/search-results'),
-                            child: const Text(
-                              'View All',
-                              style: TextStyle(
-                                color: Color(0xFFFFC107),
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    if (_isLoading)
-                      const SkeletonPropertyCarousel(height: 310)
-                    else if (_properties.isEmpty)
-                      const SizedBox(
-                        height: 280,
-                        child: Center(child: Text('No properties available')),
-                      )
-                    else
-                      Builder(
-                        builder: (context) {
-                          final latestProps = _latestProperties();
-                          final latestCount = latestProps.length > 5
-                              ? 5
-                              : latestProps.length;
-                          return SizedBox(
-                            height:
-                                310, // Increased height to prevent content overflow in neat design
-                            child: ListView.builder(
-                              scrollDirection: Axis.horizontal,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16.0,
-                              ),
-                              itemCount: latestCount,
-                              itemBuilder: (context, index) {
-                                return Container(
-                                  width:
-                                      MediaQuery.of(context).size.width * 0.75 >
-                                          320
-                                      ? 320
-                                      : MediaQuery.of(context).size.width *
-                                            0.75, // Make cards wider (75% of screen width)
-                                  margin: const EdgeInsets.only(
-                                    right: 16.0,
-                                    bottom: 8.0,
-                                  ), // increased margin for breathing room
-                                  child: PropertyCard(
-                                    property: latestProps[index],
-                                    isFeatured: false,
-                                    showNewBadge: true,
+                            )
+                          else
+                            Builder(
+                              builder: (context) {
+                                final latestProps = _latestProperties();
+                                final latestCount = latestProps.length > 5
+                                    ? 5
+                                    : latestProps.length;
+                                return SizedBox(
+                                  height:
+                                      310, // Increased height to prevent content overflow in neat design
+                                  child: ListView.builder(
+                                    scrollDirection: Axis.horizontal,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16.0,
+                                    ),
+                                    itemCount: latestCount,
+                                    itemBuilder: (context, index) {
+                                      return Container(
+                                        width:
+                                            MediaQuery.of(context).size.width *
+                                                    0.75 >
+                                                320
+                                            ? 320
+                                            : MediaQuery.of(
+                                                    context,
+                                                  ).size.width *
+                                                  0.75, // Make cards wider (75% of screen width)
+                                        margin: const EdgeInsets.only(
+                                          right: 16.0,
+                                          bottom: 8.0,
+                                        ), // increased margin for breathing room
+                                        child: PropertyCard(
+                                          property: latestProps[index],
+                                          isFeatured: false,
+                                          showNewBadge: true,
+                                        ),
+                                      );
+                                    },
                                   ),
                                 );
                               },
                             ),
-                          );
-                        },
-                      ),
-                  ],
-                ),
-              ),
-
-              // Boarding Houses Section
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 24.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(left: 16.0, right: 8.0),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          const Text(
-                            'Boarding Houses',
-                            style: TextStyle(
-                              fontSize: 22,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: () => context.go(
-                              '/search-results?type=boarding_house',
-                            ),
-                            child: const Text(
-                              'View All',
-                              style: TextStyle(
-                                color: Color(0xFFFFC107),
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 16),
-                    if (_isLoading)
-                      const SkeletonPropertyCarousel(height: 310)
-                    else if (_properties
-                        .where(
-                          (p) =>
-                              p['property_type']?.toString().toLowerCase() ==
-                              'boarding_house',
-                        )
-                        .isEmpty)
-                      const SizedBox(
-                        height: 100,
-                        child: Center(
-                          child: Text('No boarding houses available'),
-                        ),
-                      )
-                    else
-                      SizedBox(
-                        height: 310, // Matching the height for consistency
-                        child: ListView.builder(
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                          itemCount: _properties
+
+                    _buildPurposeListingsSection(
+                      title: 'For Sale',
+                      purpose: 'sale',
+                    ),
+                    _buildPurposeListingsSection(
+                      title: 'For Rent',
+                      purpose: 'rent',
+                    ),
+
+                    // Boarding Houses Section
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 24.0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.only(
+                              left: 16.0,
+                              right: 8.0,
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'Boarding Houses',
+                                  style: TextStyle(
+                                    fontSize: 22,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () => context.go(
+                                    '/search-results${_countrySearchQuery(type: 'boarding_house')}',
+                                  ),
+                                  child: const Text(
+                                    'View All',
+                                    style: TextStyle(
+                                      color: Color(0xFFFFC107),
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          if (_isLoading)
+                            const SkeletonPropertyCarousel(height: 310)
+                          else if (_properties
                               .where(
                                 (p) =>
                                     p['property_type']
@@ -1882,502 +2252,566 @@ class _HomeScreenState extends State<HomeScreen> {
                                         .toLowerCase() ==
                                     'boarding_house',
                               )
-                              .length,
-                          itemBuilder: (context, index) {
-                            final boardingProps = _properties
-                                .where(
-                                  (p) =>
-                                      p['property_type']
-                                          ?.toString()
-                                          .toLowerCase() ==
-                                      'boarding_house',
-                                )
-                                .toList();
+                              .isEmpty)
+                            const SizedBox(
+                              height: 100,
+                              child: Center(
+                                child: Text('No boarding houses available'),
+                              ),
+                            )
+                          else
+                            SizedBox(
+                              height:
+                                  310, // Matching the height for consistency
+                              child: ListView.builder(
+                                scrollDirection: Axis.horizontal,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16.0,
+                                ),
+                                itemCount: _properties
+                                    .where(
+                                      (p) =>
+                                          p['property_type']
+                                              ?.toString()
+                                              .toLowerCase() ==
+                                          'boarding_house',
+                                    )
+                                    .length,
+                                itemBuilder: (context, index) {
+                                  final boardingProps = _properties
+                                      .where(
+                                        (p) =>
+                                            p['property_type']
+                                                ?.toString()
+                                                .toLowerCase() ==
+                                            'boarding_house',
+                                      )
+                                      .toList();
 
-                            return Container(
-                              width:
-                                  MediaQuery.of(context).size.width * 0.75 > 320
-                                  ? 320
-                                  : MediaQuery.of(context).size.width * 0.75,
-                              margin: const EdgeInsets.only(
-                                right: 16.0,
-                                bottom: 8.0,
+                                  return Container(
+                                    width:
+                                        MediaQuery.of(context).size.width *
+                                                0.75 >
+                                            320
+                                        ? 320
+                                        : MediaQuery.of(context).size.width *
+                                              0.75,
+                                    margin: const EdgeInsets.only(
+                                      right: 16.0,
+                                      bottom: 8.0,
+                                    ),
+                                    child: PropertyCard(
+                                      property: boardingProps[index],
+                                      isFeatured: false,
+                                    ),
+                                  );
+                                },
                               ),
-                              child: PropertyCard(
-                                property: boardingProps[index],
-                                isFeatured: false,
-                              ),
-                            );
-                          },
-                        ),
+                            ),
+                        ],
                       ),
-                  ],
-                ),
-              ),
+                    ),
 
-              // Why Choose Us
-              Container(
-                width: double.infinity,
-                margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF1A1A1A) : Colors.white,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: isDark ? Colors.white10 : const Color(0xFFE8E8E8),
-                  ),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+                    // Why Choose Us
                     Container(
                       width: double.infinity,
-                      padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+                      margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                       decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: isDark
-                              ? const [Color(0xFF2A2110), Color(0xFF1E1E1E)]
-                              : const [Color(0xFFFFF8E1), Color(0xFFFFECB3)],
+                        color: isDark ? const Color(0xFF1A1A1A) : Colors.white,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: isDark
+                              ? Colors.white10
+                              : const Color(0xFFE8E8E8),
                         ),
                       ),
+                      clipBehavior: Clip.antiAlias,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 5,
-                            ),
+                            width: double.infinity,
+                            padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFFFC107)
-                                  .withValues(alpha: isDark ? 0.22 : 0.45),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              'WHY CHOOSE US',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 0.8,
-                                color: isDark
-                                    ? const Color(0xFFFFC107)
-                                    : const Color(0xFF5A3D31),
+                              gradient: LinearGradient(
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                colors: isDark
+                                    ? const [
+                                        Color(0xFF2A2110),
+                                        Color(0xFF1E1E1E),
+                                      ]
+                                    : const [
+                                        Color(0xFFFFF8E1),
+                                        Color(0xFFFFECB3),
+                                      ],
                               ),
                             ),
-                          ),
-                          const SizedBox(height: 10),
-                          Text(
-                            'Built for finding homes in Zambia',
-                            style: TextStyle(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w900,
-                              height: 1.25,
-                              color: isDark
-                                  ? Colors.white
-                                  : const Color(0xFF1A1A1A),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(
+                                      0xFFFFC107,
+                                    ).withValues(alpha: isDark ? 0.22 : 0.45),
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: Text(
+                                    'WHY CHOOSE US',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.8,
+                                      color: isDark
+                                          ? const Color(0xFFFFC107)
+                                          : const Color(0xFF5A3D31),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  _whyChooseTitle,
+                                  style: TextStyle(
+                                    fontSize: 20,
+                                    fontWeight: FontWeight.w900,
+                                    height: 1.25,
+                                    color: isDark
+                                        ? Colors.white
+                                        : const Color(0xFF1A1A1A),
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Trusted listings, direct contact, and support when you need it.',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    height: 1.4,
+                                    fontWeight: FontWeight.w500,
+                                    color: isDark
+                                        ? Colors.white70
+                                        : const Color(0xFF5F6368),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                          const SizedBox(height: 6),
-                          Text(
-                            'Trusted listings, direct contact, and support when you need it.',
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              height: 1.4,
-                              fontWeight: FontWeight.w500,
-                              color: isDark
-                                  ? Colors.white70
-                                  : const Color(0xFF5F6368),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
+                            child: Column(
+                              children: [
+                                _buildFeatureItem(
+                                  Icons.verified_rounded,
+                                  'Verified listings',
+                                  'Properties are reviewed so you can search with confidence.',
+                                ),
+                                const SizedBox(height: 10),
+                                _buildFeatureItem(
+                                  Icons.chat_rounded,
+                                  'Direct contact',
+                                  'Reach landlords and agents without hidden middleman fees.',
+                                ),
+                                const SizedBox(height: 10),
+                                _buildFeatureItem(
+                                  Icons.map_rounded,
+                                  'Wide coverage',
+                                  _coverageLine,
+                                ),
+                                const SizedBox(height: 10),
+                                _buildFeatureItem(
+                                  Icons.support_agent_rounded,
+                                  'Dedicated support',
+                                  'Our team is ready to help when you get stuck.',
+                                ),
+                              ],
                             ),
                           ),
                         ],
                       ),
                     ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
+
+                    // Landlord Registration Banner
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.symmetric(
+                        horizontal: 16.0,
+                        vertical: 16.0,
+                      ),
+                      padding: const EdgeInsets.all(24.0),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(16),
+                        image: DecorationImage(
+                          image: const NetworkImage(
+                            'https://images.unsplash.com/photo-1560518883-ce09059eeffa?q=80&w=1973&auto=format&fit=crop',
+                          ), // Nice house exterior
+                          fit: BoxFit.cover,
+                          colorFilter: ColorFilter.mode(
+                            Colors.black.withOpacity(0.65),
+                            BlendMode.darken,
+                          ),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withOpacity(0.1),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
                       child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          _buildFeatureItem(
-                            Icons.verified_rounded,
-                            'Verified listings',
-                            'Properties are reviewed so you can search with confidence.',
+                          const Text(
+                            'Are you a Landlord?',
+                            style: TextStyle(
+                              color: Color(0xFFFFC107), // Yellow text
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.5,
+                            ),
                           ),
-                          const SizedBox(height: 10),
-                          _buildFeatureItem(
-                            Icons.chat_rounded,
-                            'Direct contact',
-                            'Reach landlords and agents without hidden middleman fees.',
+                          const SizedBox(height: 8),
+                          Text(
+                            _landlordPitch,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 22,
+                              fontWeight: FontWeight.bold,
+                              height: 1.3,
+                            ),
                           ),
-                          const SizedBox(height: 10),
-                          _buildFeatureItem(
-                            Icons.map_rounded,
-                            'Wide coverage',
-                            'Homes and services across Zambia and beyond.',
-                          ),
-                          const SizedBox(height: 10),
-                          _buildFeatureItem(
-                            Icons.support_agent_rounded,
-                            'Dedicated support',
-                            'Our team is ready to help when you get stuck.',
+                          const SizedBox(height: 20),
+                          ElevatedButton(
+                            onPressed: () => context.go('/register'),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFFFC107),
+                              foregroundColor: Colors.black87,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 24,
+                                vertical: 12,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              elevation: 0,
+                            ),
+                            child: const Text(
+                              'Register Now',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
                           ),
                         ],
                       ),
                     ),
-                  ],
-                ),
-              ),
 
-              // Landlord Registration Banner
-              Container(
-                width: double.infinity,
-                margin: const EdgeInsets.symmetric(
-                  horizontal: 16.0,
-                  vertical: 16.0,
-                ),
-                padding: const EdgeInsets.all(24.0),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
-                  image: DecorationImage(
-                    image: const NetworkImage(
-                      'https://images.unsplash.com/photo-1560518883-ce09059eeffa?q=80&w=1973&auto=format&fit=crop',
-                    ), // Nice house exterior
-                    fit: BoxFit.cover,
-                    colorFilter: ColorFilter.mode(
-                      Colors.black.withOpacity(0.65),
-                      BlendMode.darken,
-                    ),
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.1),
-                      blurRadius: 10,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Are you a Landlord?',
-                      style: TextStyle(
-                        color: Color(0xFFFFC107), // Yellow text
-                        fontSize: 16,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'List your properties and reach thousands of potential tenants across Zambia and Africa.',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 22,
-                        fontWeight: FontWeight.bold,
-                        height: 1.3,
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    ElevatedButton(
-                      onPressed: () => context.go('/register'),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFFFC107),
-                        foregroundColor: Colors.black87,
+                    // Referral Promo Banner (Moved below Landlord Registration Banner)
+                    GestureDetector(
+                      onTap: () {
+                        if (_isLoggedIn) {
+                          if (_userRole == 'dealer') {
+                            context.go(
+                              '/dealer-dashboard',
+                            ); // Navigate to dealer dashboard, they can click referral tab
+                          } else {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Referral program is for dealers. Upgrade your account!',
+                                ),
+                              ),
+                            );
+                          }
+                        } else {
+                          context.go('/login');
+                        }
+                      },
+                      child: Container(
+                        margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 24,
-                          vertical: 12,
+                          horizontal: 20,
+                          vertical: 16,
                         ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        elevation: 0,
-                      ),
-                      child: const Text(
-                        'Register Now',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-              // Referral Promo Banner (Moved below Landlord Registration Banner)
-              GestureDetector(
-                onTap: () {
-                  if (_isLoggedIn) {
-                    if (_userRole == 'dealer') {
-                      context.go(
-                        '/dealer-dashboard',
-                      ); // Navigate to dealer dashboard, they can click referral tab
-                    } else {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'Referral program is for dealers. Upgrade your account!',
-                          ),
-                        ),
-                      );
-                    }
-                  } else {
-                    context.go('/login');
-                  }
-                },
-                child: Container(
-                  margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 16,
-                  ),
-                  decoration: BoxDecoration(
-                    gradient: const LinearGradient(
-                      colors: [Color(0xFFFFD700), Color(0xFFFF9800)],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                    ),
-                    borderRadius: BorderRadius.circular(16),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.orange.withOpacity(0.3),
-                        blurRadius: 10,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
-                          color: Colors.white.withOpacity(0.3),
-                          shape: BoxShape.circle,
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFFFFD700), Color(0xFFFF9800)],
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                          ),
+                          borderRadius: BorderRadius.circular(16),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.orange.withOpacity(0.3),
+                              blurRadius: 10,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
                         ),
-                        child: const Icon(
-                          Icons.group_add_rounded,
-                          color: Colors.white,
-                          size: 32,
-                        ),
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: const [
-                            Text(
-                              'Refer & Earn 30%!',
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
+                        child: Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withOpacity(0.3),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(
+                                Icons.group_add_rounded,
                                 color: Colors.white,
+                                size: 32,
                               ),
                             ),
-                            SizedBox(height: 4),
-                            Text(
-                              'Invite others to HouseRent Africa and earn 30% commission.',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: Colors.white,
-                                fontWeight: FontWeight.w500,
+                            const SizedBox(width: 16),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: const [
+                                  Text(
+                                    'Refer & Earn 30%!',
+                                    style: TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                  SizedBox(height: 4),
+                                  Text(
+                                    'Invite others to HouseRent Africa and earn 30% commission.',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: Colors.white,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ],
                               ),
+                            ),
+                            const Icon(
+                              Icons.arrow_forward_ios_rounded,
+                              color: Colors.white,
                             ),
                           ],
                         ),
                       ),
-                      const Icon(
-                        Icons.arrow_forward_ios_rounded,
-                        color: Colors.white,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-
-              // Report Fake Listing Banner
-              GestureDetector(
-                onTap: _showProtectCommunityDialog,
-                child: Container(
-                  width: double.infinity,
-                  margin: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(16),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withOpacity(0.05),
-                        blurRadius: 10,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Container(
-                    padding: const EdgeInsets.all(20.0),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(16),
-                      color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-                      border: Border.all(
-                        color: isDark
-                            ? Colors.red.withOpacity(0.3)
-                            : Colors.red.shade100,
-                        width: 1.5,
-                      ),
                     ),
-                    child: Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? Colors.red.withOpacity(0.1)
-                                : Colors.red.shade50,
-                            shape: BoxShape.circle,
-                          ),
-                          child: const Icon(
-                            Icons.gpp_bad_outlined,
-                            size: 28,
-                            color: Colors.red,
-                          ),
+
+                    // Report Fake Listing Banner
+                    GestureDetector(
+                      onTap: _showProtectCommunityDialog,
+                      child: Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(16),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withOpacity(0.05),
+                              blurRadius: 10,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
                         ),
-                        const SizedBox(width: 16),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                        child: Container(
+                          padding: const EdgeInsets.all(20.0),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(16),
+                            color: isDark
+                                ? const Color(0xFF1E1E1E)
+                                : Colors.white,
+                            border: Border.all(
+                              color: isDark
+                                  ? Colors.red.withOpacity(0.3)
+                                  : Colors.red.shade100,
+                              width: 1.5,
+                            ),
+                          ),
+                          child: Row(
                             children: [
-                              Text(
-                                'Protect Our Community',
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                  color: isDark ? Colors.white : Colors.black87,
+                              Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: isDark
+                                      ? Colors.red.withOpacity(0.1)
+                                      : Colors.red.shade50,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: const Icon(
+                                  Icons.gpp_bad_outlined,
+                                  size: 28,
+                                  color: Colors.red,
                                 ),
                               ),
-                              const SizedBox(height: 4),
-                              Text(
-                                'Spotted a fake listing or scammer? Report them immediately.',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: isDark
-                                      ? Colors.white70
-                                      : Colors.grey.shade700,
-                                  height: 1.3,
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Protect Our Community',
+                                      style: TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.bold,
+                                        color: isDark
+                                            ? Colors.white
+                                            : Colors.black87,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Spotted a fake listing or scammer? Report them immediately.',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: isDark
+                                            ? Colors.white70
+                                            : Colors.grey.shade700,
+                                        height: 1.3,
+                                      ),
+                                    ),
+                                  ],
                                 ),
+                              ),
+                              const Icon(
+                                Icons.arrow_forward_ios,
+                                size: 16,
+                                color: Colors.red,
                               ),
                             ],
                           ),
                         ),
-                        const Icon(
-                          Icons.arrow_forward_ios,
-                          size: 16,
-                          color: Colors.red,
-                        ),
-                      ],
+                      ),
                     ),
-                  ),
-                ),
-              ),
 
-              HomeImageBanner(key: _imageBannerKey),
-              // Footer
-              Container(
-                width: double.infinity,
-                color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-                padding: const EdgeInsets.symmetric(
-                  vertical: 40,
-                  horizontal: 20,
-                ),
-                child: Column(
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          Icons.real_estate_agent,
-                          color: isDark ? Colors.white : Colors.black87,
-                          size: 28,
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          'HouseRent Africa',
-                          style: TextStyle(
-                            color: isDark ? Colors.white : Colors.black87,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: -0.5,
-                            fontSize: 20,
+                    HomeImageBanner(key: _imageBannerKey),
+                    // Footer
+                    Container(
+                      width: double.infinity,
+                      color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 40,
+                        horizontal: 20,
+                      ),
+                      child: Column(
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.real_estate_agent,
+                                color: isDark ? Colors.white : Colors.black87,
+                                size: 28,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                'HouseRent Africa',
+                                style: TextStyle(
+                                  color: isDark ? Colors.white : Colors.black87,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: -0.5,
+                                  fontSize: 20,
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      'Find Your Perfect Home in Zambia & Africa',
-                      style: TextStyle(
-                        color: isDark ? Colors.white70 : Colors.grey.shade600,
-                        fontSize: 14,
+                          const SizedBox(height: 16),
+                          Text(
+                            _footerTagline,
+                            style: TextStyle(
+                              color: isDark
+                                  ? Colors.white70
+                                  : Colors.grey.shade600,
+                              fontSize: 14,
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 24),
+                          Divider(
+                            color: isDark
+                                ? Colors.white12
+                                : Colors.grey.shade200,
+                          ),
+                          const SizedBox(height: 24),
+                          Text(
+                            '© ${DateTime.now().year} HouseRent Africa. Created by HouseRenta Technologies.',
+                            style: TextStyle(
+                              color: isDark
+                                  ? Colors.white54
+                                  : Colors.grey.shade500,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            _appVersionLabel,
+                            style: TextStyle(
+                              color: isDark
+                                  ? Colors.white38
+                                  : Colors.grey.shade400,
+                              fontSize: 12,
+                            ),
+                            textAlign: TextAlign.center,
+                          ),
+                        ],
                       ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 24),
-                    Divider(
-                      color: isDark ? Colors.white12 : Colors.grey.shade200,
-                    ),
-                    const SizedBox(height: 24),
-                    Text(
-                      '© ${DateTime.now().year} HouseRent Africa. Created by HouseRenta Technologies.',
-                      style: TextStyle(
-                        color: isDark ? Colors.white54 : Colors.grey.shade500,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      _appVersionLabel,
-                      style: TextStyle(
-                        color: isDark ? Colors.white38 : Colors.grey.shade400,
-                        fontSize: 12,
-                      ),
-                      textAlign: TextAlign.center,
                     ),
                   ],
                 ),
               ),
-            ],
-          ),
-        ),
             ),
           ),
         ],
       ),
-      bottomNavigationBar: BottomNavigationBar(
-        items: <BottomNavigationBarItem>[
-          const BottomNavigationBarItem(icon: Icon(Icons.home), label: 'Home'),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.favorite_border),
-            activeIcon: Icon(Icons.favorite),
-            label: 'Saved',
+      bottomNavigationBar: Container(
+        decoration: BoxDecoration(
+          border: Border(
+            top: BorderSide(
+              color: isDark
+                  ? Colors.white.withOpacity(0.08)
+                  : const Color(0xFFE2E8F0),
+              width: 1,
+            ),
           ),
-          BottomNavigationBarItem(
-            icon: _buildHouseHuntIcon(active: false),
-            activeIcon: _buildHouseHuntIcon(active: true),
-            label: 'House Request',
-          ),
-          BottomNavigationBarItem(
-            icon: _buildNotificationIcon(active: false),
-            activeIcon: _buildNotificationIcon(active: true),
-            label: 'Alerts',
-          ),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.person_outline),
-            activeIcon: Icon(Icons.person),
-            label: 'Profile',
-          ),
-        ],
-        currentIndex: _selectedIndex,
-        onTap: _onItemTapped,
-        type: BottomNavigationBarType.fixed,
-        elevation: 16,
+        ),
+        child: BottomNavigationBar(
+          items: <BottomNavigationBarItem>[
+            const BottomNavigationBarItem(
+              icon: Icon(Icons.home_outlined),
+              activeIcon: Icon(Icons.home_rounded),
+              label: 'Home',
+            ),
+            const BottomNavigationBarItem(
+              icon: Icon(Icons.favorite_border_rounded),
+              activeIcon: Icon(Icons.favorite_rounded),
+              label: 'Saved',
+            ),
+            BottomNavigationBarItem(
+              icon: _buildHouseHuntIcon(active: false),
+              activeIcon: _buildHouseHuntIcon(active: true),
+              label: 'Requests',
+            ),
+            BottomNavigationBarItem(
+              icon: _buildNotificationIcon(active: false),
+              activeIcon: _buildNotificationIcon(active: true),
+              label: 'Alerts',
+            ),
+            const BottomNavigationBarItem(
+              icon: Icon(Icons.person_outline_rounded),
+              activeIcon: Icon(Icons.person_rounded),
+              label: 'Profile',
+            ),
+          ],
+          currentIndex: _selectedIndex,
+          onTap: _onItemTapped,
+          type: BottomNavigationBarType.fixed,
+          elevation: 0,
+        ),
       ),
     );
   }
@@ -2407,9 +2841,26 @@ class PropertyCard extends StatelessWidget {
 
     final id = property['id']?.toString() ?? '1';
     final title = property['title'] ?? 'Unknown Property';
-    final location = property['city'] != null && property['country'] != null
-        ? '${property['city']}, ${property['country']}'
-        : (property['location'] ?? 'Unknown Location');
+    final rawLoc = (property['location'] ?? property['address'] ?? '')
+        .toString()
+        .trim();
+    final rawCity = (property['city'] ?? '').toString().trim();
+    final rawCountry = (property['country'] ?? '').toString().trim();
+    final String location;
+    if (rawLoc.isNotEmpty) {
+      if (rawCity.isNotEmpty &&
+          !rawLoc.toLowerCase().contains(rawCity.toLowerCase())) {
+        location = '$rawLoc, $rawCity';
+      } else {
+        location = rawLoc;
+      }
+    } else if (rawCity.isNotEmpty && rawCountry.isNotEmpty) {
+      location = '$rawCity, $rawCountry';
+    } else if (rawCity.isNotEmpty) {
+      location = rawCity;
+    } else {
+      location = 'Unknown Location';
+    }
     final currency = property['currency'] ?? 'ZMW';
     final price = property['price']?.toString() ?? '0';
     final type = (property['property_type']?.toString() ?? 'House').trim();
@@ -2488,23 +2939,25 @@ class PropertyCard extends StatelessWidget {
           bottom: 0,
         ), // Removed right margin to let ListView padding handle it
         decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-          borderRadius: BorderRadius.circular(16),
+          color: isDark ? const Color(0xFF1A1D24) : Colors.white,
+          borderRadius: BorderRadius.circular(18),
           border: Border.all(
-            color: isDark ? Colors.white12 : Colors.grey.shade200,
+            color: isDark
+                ? Colors.white.withOpacity(0.08)
+                : const Color(0xFFE8ECF2),
             width: 1,
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(0.04),
-              blurRadius: 10,
+              color: Colors.black.withOpacity(isDark ? 0.28 : 0.06),
+              blurRadius: 14,
               spreadRadius: 0,
-              offset: const Offset(0, 4),
+              offset: const Offset(0, 6),
             ),
           ],
         ),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(18),
           child: Stack(
             children: [
               Column(
@@ -2512,10 +2965,13 @@ class PropertyCard extends StatelessWidget {
                 children: [
                   // Image Section
                   Container(
-                    height:
-                        160, // Increased image height slightly for better proportion
+                    height: 156,
                     width: double.infinity,
-                    decoration: BoxDecoration(color: Colors.grey.shade200),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? const Color(0xFF252932)
+                          : const Color(0xFFF1F4F8),
+                    ),
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
@@ -2524,36 +2980,38 @@ class PropertyCard extends StatelessWidget {
                             imageUrl,
                             fit: BoxFit.cover,
                             errorBuilder: (context, error, stackTrace) =>
-                                const Center(
+                                Center(
                                   child: Icon(
-                                    Icons.image,
-                                    size: 40,
-                                    color: Colors.black26,
+                                    Icons.home_work_outlined,
+                                    size: 38,
+                                    color: isDark
+                                        ? Colors.white24
+                                        : Colors.black26,
                                   ),
                                 ),
                           )
                         else
-                          const Center(
+                          Center(
                             child: Icon(
-                              Icons.image,
-                              size: 40,
-                              color: Colors.black26,
+                              Icons.home_work_outlined,
+                              size: 38,
+                              color: isDark ? Colors.white24 : Colors.black26,
                             ),
                           ),
 
-                        // Gradient overlay at bottom of image for contrast
+                        // Smooth bottom gradient for legibility
                         Positioned(
                           bottom: 0,
                           left: 0,
                           right: 0,
-                          height: 40,
+                          height: 52,
                           child: Container(
                             decoration: BoxDecoration(
                               gradient: LinearGradient(
                                 begin: Alignment.bottomCenter,
                                 end: Alignment.topCenter,
                                 colors: [
-                                  Colors.black.withOpacity(0.4),
+                                  Colors.black.withOpacity(0.55),
                                   Colors.transparent,
                                 ],
                               ),
@@ -2561,119 +3019,135 @@ class PropertyCard extends StatelessWidget {
                           ),
                         ),
 
+                        // Top-left: sleek Purpose pill (FOR RENT / FOR SALE / SERVICE)
                         Positioned(
-                          top: 12,
-                          right: 12,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              if (isNewListing)
-                                Container(
-                                  margin: const EdgeInsets.only(bottom: 4),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.green.shade600,
-                                    borderRadius: BorderRadius.circular(6),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: Colors.black.withOpacity(0.2),
-                                        blurRadius: 4,
-                                        offset: const Offset(0, 2),
-                                      ),
-                                    ],
-                                  ),
-                                  child: const Text(
-                                    'NEW',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 10,
-                                      color: Colors.white,
-                                      letterSpacing: 0.5,
-                                    ),
-                                  ),
+                          top: 10,
+                          left: 10,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 9,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: purposeBadgeColor.withOpacity(0.95),
+                              borderRadius: BorderRadius.circular(999),
+                              boxShadow: [
+                                BoxShadow(
+                                  color: Colors.black.withOpacity(0.18),
+                                  blurRadius: 6,
+                                  offset: const Offset(0, 2),
                                 ),
-                              if (isFeatured)
-                                Container(
-                                  margin: const EdgeInsets.only(bottom: 4),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                    vertical: 6,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors
-                                        .black87, // Black badge for featured
-                                    borderRadius: BorderRadius.circular(6),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: Colors.black.withOpacity(0.2),
-                                        blurRadius: 4,
-                                        offset: const Offset(0, 2),
-                                      ),
-                                    ],
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: const [
-                                      Icon(
-                                        Icons.star,
-                                        color: Color(0xFFFFC107),
-                                        size: 12,
-                                      ),
-                                      SizedBox(width: 4),
-                                      Text(
-                                        'FEATURED',
-                                        style: TextStyle(
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 9,
-                                          color: Colors.white,
-                                          letterSpacing: 0.5,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 6,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: purposeBadgeColor,
-                                  borderRadius: BorderRadius.circular(6),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withOpacity(0.1),
-                                      blurRadius: 4,
-                                      offset: const Offset(0, 2),
-                                    ),
-                                  ],
-                                ),
-                                child: Text(
-                                  purposeBadge,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.bold,
-                                    fontSize: 10,
-                                    color: Colors.white,
-                                    letterSpacing: 0.5,
-                                  ),
-                                ),
+                              ],
+                            ),
+                            child: Text(
+                              purposeBadge,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 9.5,
+                                color: Colors.white,
+                                letterSpacing: 0.4,
                               ),
-                            ],
+                            ),
                           ),
                         ),
+
+                        // Top-right: NEW / FEATURED pill (clean, uncluttered)
+                        if (isNewListing || isFeatured)
+                          Positioned(
+                            top: 10,
+                            right: 10,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                if (isFeatured)
+                                  Container(
+                                    margin: EdgeInsets.only(
+                                      bottom: isNewListing ? 4 : 0,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black.withOpacity(0.76),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          Icons.star_rounded,
+                                          color: Color(0xFFFFC107),
+                                          size: 11,
+                                        ),
+                                        SizedBox(width: 3),
+                                        Text(
+                                          'FEATURED',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 8.5,
+                                            color: Colors.white,
+                                            letterSpacing: 0.4,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                if (isNewListing)
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF16A34A),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: const Text(
+                                      'NEW',
+                                      style: TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 8.5,
+                                        color: Colors.white,
+                                        letterSpacing: 0.4,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+
+                        // Bottom-left: subtle property type tag
+                        if (type.isNotEmpty)
+                          Positioned(
+                            bottom: 8,
+                            left: 10,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black.withOpacity(0.55),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                type,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                   ),
                   // Details Section
                   Expanded(
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14.0,
-                        vertical: 10.0,
-                      ), // Reduced vertical padding
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -2681,45 +3155,39 @@ class PropertyCard extends StatelessWidget {
                           Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      title,
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.bold,
-                                        color: isDark
-                                            ? Colors.white
-                                            : Colors.black87,
-                                        height: 1.2,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                ],
+                              Text(
+                                title,
+                                style: TextStyle(
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.2,
+                                  color: isDark
+                                      ? Colors.white
+                                      : const Color(0xFF0F172A),
+                                  height: 1.2,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                              const SizedBox(height: 4), // Reduced spacing
+                              const SizedBox(height: 4),
                               Row(
                                 children: [
-                                  const Icon(
-                                    Icons.location_on,
-                                    size: 14,
-                                    color: Colors.grey,
+                                  Icon(
+                                    Icons.location_on_outlined,
+                                    size: 13,
+                                    color: isDark
+                                        ? Colors.white54
+                                        : const Color(0xFF64748B),
                                   ),
-                                  const SizedBox(width: 4),
+                                  const SizedBox(width: 3),
                                   Expanded(
                                     child: Text(
                                       location,
                                       style: TextStyle(
                                         color: isDark
                                             ? Colors.white70
-                                            : Colors.grey.shade600,
-                                        fontSize: 12,
+                                            : const Color(0xFF64748B),
+                                        fontSize: 11.5,
                                         fontWeight: FontWeight.w500,
                                       ),
                                       maxLines: 1,
@@ -2728,33 +3196,36 @@ class PropertyCard extends StatelessWidget {
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: 4), // Reduced spacing
+                              const SizedBox(height: 6),
                               Text(
                                 (isService && purposeKey == 'service')
-                                    ? '$currency $price per service'
+                                    ? '$currency $price / service'
                                     : '$currency $price',
                                 style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w900,
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: -0.2,
                                   color: isDark
-                                      ? const Color(0xFFFFD700)
-                                      : const Color(0xFF5A3D31),
-                                ), // Slightly smaller price
+                                      ? const Color(0xFFFFD54F)
+                                      : const Color(0xFF0F766E),
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ],
                           ),
 
-                          // Divider line
+                          // Subtle divider
                           Divider(
                             color: isDark
-                                ? Colors.white12
-                                : Colors.grey.shade200,
-                            height: 12,
+                                ? Colors.white.withOpacity(0.08)
+                                : const Color(0xFFF1F5F9),
+                            height: 10,
                             thickness: 1,
-                          ), // Reduced height
-                          // Amenities row at bottom
+                          ),
+                          // Neat pill amenities row
                           SizedBox(
-                            height: 20, // Reduced height
+                            height: 24,
                             child: ListView(
                               scrollDirection: Axis.horizontal,
                               physics: const BouncingScrollPhysics(),
@@ -2917,26 +3388,35 @@ class PropertyCard extends StatelessWidget {
     String text,
   ) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        Icon(
-          icon,
-          size: 16,
-          color: isDark ? Colors.white54 : Colors.grey.shade600,
-        ),
-        const SizedBox(width: 4),
-        Text(
-          text,
-          style: TextStyle(
-            fontSize: 12,
-            color: isDark ? Colors.white70 : Colors.grey.shade700,
-            fontWeight: FontWeight.w500,
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: isDark
+            ? Colors.white.withOpacity(0.06)
+            : const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(7),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(
+            icon,
+            size: 13,
+            color: isDark ? Colors.white70 : const Color(0xFF475569),
           ),
-          overflow: TextOverflow.ellipsis,
-        ),
-      ],
+          const SizedBox(width: 4),
+          Text(
+            text,
+            style: TextStyle(
+              fontSize: 11,
+              color: isDark ? Colors.white70 : const Color(0xFF334155),
+              fontWeight: FontWeight.w600,
+            ),
+            overflow: TextOverflow.ellipsis,
+          ),
+        ],
+      ),
     );
   }
 

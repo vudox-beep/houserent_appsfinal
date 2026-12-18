@@ -1,12 +1,20 @@
 <?php
+require_once __DIR__ . '/../../includes/hr_cors.php';
+if (function_exists('hr_apply_cors')) { hr_apply_cors(); }
 header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: POST, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
 require_once '../../config/db.php';
 require_once '../../auth.php';
 require_once '../../includes/LencoAPI.php';
+require_once __DIR__ . '/../../includes/hr_payment_security.php';
+foreach ([__DIR__ . '/../../../../house/config/config.php', __DIR__ . '/../../../config/config.php'] as $cfgP) {
+    if (is_file($cfgP) && !defined('LIPILA_API_KEY')) { require_once $cfgP; break; }
+}
+foreach ([__DIR__ . '/../../../../house/includes/BusinessPaymentGateway.php', __DIR__ . '/../../../includes/BusinessPaymentGateway.php'] as $gwP) {
+    if (is_file($gwP)) { require_once $gwP; break; }
+}
 
 // Handle preflight OPTIONS request for CORS
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
@@ -22,15 +30,13 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 $data = json_decode(file_get_contents("php://input"), true);
 if (!$data) $data = $_POST;
 
-$user_id = $data['user_id'] ?? '';
+$claimed_user_id = $data['user_id'] ?? '';
 $action = $data['action'] ?? 'initiate'; // 'initiate' or 'verify'
+$user_id = ($action === 'verify')
+    ? (int) $claimed_user_id
+    : hr_sec_require_user_id($claimed_user_id, true);
 
-if (empty($user_id)) {
-    echo json_encode(['status' => 'error', 'message' => 'User ID is required']);
-    exit;
-}
-
-$lenco = new LencoAPI();
+$lenco = class_exists('BusinessPaymentGateway') ? new BusinessPaymentGateway() : new LencoAPI();
 
 // Configuration
 $subscription_fee = 300; // Landlords: ZMW 300 after free trial
@@ -65,20 +71,26 @@ if ($action === 'initiate') {
     
     // Use the getPaid method equivalent from backend by initiating a transaction
     // LencoAPI.php has initiateMobileMoney which creates a backend collection request.
-    $response = $lenco->initiateMobileMoney($amount, $currency, $phone, $operator, $country);
+    $response = ($lenco instanceof BusinessPaymentGateway)
+        ? $lenco->initiateMobileMoney($amount, $currency, $phone, $operator, $country, 'LPL-SUB', 'HouseRent Dealer Subscription', (string) ($user['email'] ?? ''))
+        : $lenco->initiateMobileMoney($amount, $currency, $phone, $operator, $country);
     
     if (isset($response['status']) && $response['status'] === true) {
         // The reference is nested differently sometimes depending on Lenco API version.
         // Usually it's in data -> reference or data -> id
         $reference = $response['data']['reference'] ?? $response['data']['id'] ?? ('SUB-' . uniqid() . '-' . time());
         
-        // Save pending transaction to DB
+        // Save pending transaction to DB (payments + transactions for ownership binding)
         try {
             $stmt = $conn->prepare("INSERT INTO payments (user_id, reference, amount, method, status, description) VALUES (?, ?, ?, 'mobile-money', 'pending', 'Dealer Subscription')");
             $stmt->execute([$user_id, $reference, $amount]);
         } catch (PDOException $e) {
             // Ignore if payments table doesn't exactly match, or log error
         }
+        try {
+            $stmtTx = $conn->prepare("INSERT INTO transactions (user_id, reference, amount, currency, status, payment_method, message) VALUES (?, ?, ?, ?, 'pending', 'mobile-money', 'Dealer Subscription')");
+            $stmtTx->execute([$user_id, $reference, $amount, $currency]);
+        } catch (PDOException $e) {}
         
         echo json_encode([
             'status' => 'success',
@@ -94,13 +106,9 @@ if ($action === 'initiate') {
     }
 
 } elseif ($action === 'verify') {
-    // --- VERIFY PAYMENT ---
-    $reference = $data['reference'] ?? '';
-    
-    if (empty($reference)) {
-        echo json_encode(['status' => 'error', 'message' => 'Reference is required for verification']);
-        exit;
-    }
+    // --- VERIFY PAYMENT (bound to payment owner) ---
+    $reference = trim((string) ($data['reference'] ?? ''));
+    $user_id = hr_sec_bind_payment_user($conn, $reference, $claimed_user_id);
     
     $result = $lenco->verifyTransaction($reference);
     
@@ -109,14 +117,16 @@ if ($action === 'initiate') {
         $status = strtolower($resData['status'] ?? 'pending');
         $message = "Payment status: " . ucfirst($status);
         
-        // Update DB
         try {
             $stmt = $conn->prepare("UPDATE payments SET status = ? WHERE reference = ?");
             $stmt->execute([$status, $reference]);
         } catch (PDOException $e) {}
+        try {
+            $stmt2 = $conn->prepare("UPDATE transactions SET status = ?, message = ?, updated_at = NOW() WHERE reference = ? AND user_id = ?");
+            $stmt2->execute([$status, $message, $reference, $user_id]);
+        } catch (PDOException $e) {}
         
-        if ($status === 'successful') {
-            // Update User Subscription
+        if (in_array($status, ['successful', 'success', 'completed', 'paid'], true)) {
             $expiry = date('Y-m-d H:i:s', strtotime('+30 days'));
             try {
                 $upd = $conn->prepare("UPDATE dealers SET subscription_status = 'active', subscription_expiry = ? WHERE user_id = ?");

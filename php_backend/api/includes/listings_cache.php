@@ -1,11 +1,14 @@
 <?php
 /**
- * Listings GET cache. Same JSON payload as a live query.
- * Cache hits skip MySQL. Mutations must call listings_cache_clear().
+ * Listings GET cache (Redis -> APCu -> File).
+ * New/removed listings change MAX(id)/COUNT so the cache key changes and the next fetch is live.
  */
+if (is_file(__DIR__ . '/redis_cache.php')) {
+    require_once __DIR__ . '/redis_cache.php';
+}
 
 function listings_cache_ttl() {
-    return 120;
+    return 90;
 }
 
 function listings_cache_dir() {
@@ -23,6 +26,18 @@ function listings_cache_dir() {
     return sys_get_temp_dir();
 }
 
+function listings_cache_stamp($conn) {
+    if (!($conn instanceof PDO)) {
+        return '0-0';
+    }
+    try {
+        $row = $conn->query('SELECT MAX(id) AS max_id, COUNT(*) AS cnt FROM properties')->fetch(PDO::FETCH_ASSOC);
+        return (string) ((int) ($row['max_id'] ?? 0)) . '-' . (string) ((int) ($row['cnt'] ?? 0));
+    } catch (Exception $e) {
+        return (string) time();
+    }
+}
+
 function listings_cache_key($queryString) {
     return md5($queryString === '' ? 'all' : $queryString);
 }
@@ -36,12 +51,26 @@ function listings_cache_apcu_key($queryString) {
 }
 
 function listings_cache_get($queryString) {
+    $cacheKey = listings_cache_apcu_key($queryString);
+    if (class_exists('HrRedis')) {
+        $rawRedis = HrRedis::get($cacheKey);
+        if (is_string($rawRedis) && $rawRedis !== '') {
+            $wrap = json_decode($rawRedis, true);
+            if (is_array($wrap) && !empty($wrap['json']) && !empty($wrap['etag'])) {
+                $expires = (int) ($wrap['expires'] ?? 0);
+                if ($expires > 0 && $expires >= time()) {
+                    return $wrap;
+                }
+            }
+        }
+    }
+
     if (function_exists('apcu_fetch')) {
         $ok = false;
-        $wrap = apcu_fetch(listings_cache_apcu_key($queryString), $ok);
+        $wrap = apcu_fetch($cacheKey, $ok);
         if ($ok && is_array($wrap) && !empty($wrap['json']) && !empty($wrap['etag'])) {
             $expires = (int) ($wrap['expires'] ?? 0);
-            if ($expires <= 0 || $expires >= time()) {
+            if ($expires > 0 && $expires >= time()) {
                 return $wrap;
             }
         }
@@ -58,20 +87,16 @@ function listings_cache_get($queryString) {
     }
 
     $wrap = json_decode($raw, true);
-    if (is_array($wrap) && !empty($wrap['json']) && !empty($wrap['etag'])) {
-        $expires = (int) ($wrap['expires'] ?? 0);
-        if ($expires > 0 && $expires < time()) {
-            return null;
-        }
-        return $wrap;
+    if (!is_array($wrap) || empty($wrap['json']) || empty($wrap['etag'])) {
+        return null;
     }
 
-    // Legacy raw JSON file from the previous cache format.
-    return [
-        'etag' => '"' . md5($raw) . '"',
-        'expires' => filemtime($file) + listings_cache_ttl(),
-        'json' => $raw,
-    ];
+    $expires = (int) ($wrap['expires'] ?? 0);
+    if ($expires <= 0 || $expires < time()) {
+        @unlink($file);
+        return null;
+    }
+    return $wrap;
 }
 
 function listings_cache_put($queryString, $payloadJson) {
@@ -81,7 +106,12 @@ function listings_cache_put($queryString, $payloadJson) {
         'json' => $payloadJson,
     ];
 
-    @file_put_contents(listings_cache_file($queryString), json_encode($wrap), LOCK_EX);
+    $encoded = json_encode($wrap);
+    if (class_exists('HrRedis') && is_string($encoded)) {
+        HrRedis::set(listings_cache_apcu_key($queryString), $encoded, listings_cache_ttl());
+    }
+
+    @file_put_contents(listings_cache_file($queryString), $encoded, LOCK_EX);
 
     if (function_exists('apcu_store')) {
         @apcu_store(listings_cache_apcu_key($queryString), $wrap, listings_cache_ttl());
@@ -91,6 +121,10 @@ function listings_cache_put($queryString, $payloadJson) {
 }
 
 function listings_cache_clear() {
+    if (class_exists('HrRedis')) {
+        HrRedis::delByPrefix('hr_listings_');
+    }
+
     $dirs = [
         listings_cache_dir(),
         __DIR__ . '/listing_cache',
@@ -122,29 +156,15 @@ function listings_cache_clear() {
 }
 
 function listings_cache_send($wrap, $hit = false) {
-    $ttl = (int) ($wrap['expires'] ?? 0) - time();
-    if ($ttl < 1) {
-        $ttl = listings_cache_ttl();
-    }
-
     header('Content-Type: application/json; charset=UTF-8');
-    header('Cache-Control: public, max-age=' . $ttl . ', s-maxage=' . $ttl . ', stale-while-revalidate=60');
-    header('ETag: ' . $wrap['etag']);
-    header('Vary: Accept-Encoding');
+    header('Cache-Control: private, no-store, no-cache, must-revalidate');
+    header('Pragma: no-cache');
     header('X-Listings-Cache: ' . ($hit ? 'HIT' : 'MISS'));
-
-    $ifNone = trim((string) ($_SERVER['HTTP_IF_NONE_MATCH'] ?? ''));
-    if ($ifNone !== '' && $ifNone === $wrap['etag']) {
-        http_response_code(304);
-        exit;
-    }
-
     echo $wrap['json'];
 }
 
 function send_listings_cache_headers($hit = false) {
-    $ttl = listings_cache_ttl();
-    header('Cache-Control: public, max-age=' . $ttl . ', s-maxage=' . $ttl . ', stale-while-revalidate=60');
-    header('Vary: Accept-Encoding');
+    header('Cache-Control: private, no-store, no-cache, must-revalidate');
+    header('Pragma: no-cache');
     header('X-Listings-Cache: ' . ($hit ? 'HIT' : 'MISS'));
 }

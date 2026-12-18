@@ -15,6 +15,7 @@ class DealerPropertiesScreen extends StatefulWidget {
 class _DealerPropertiesScreenState extends State<DealerPropertiesScreen> {
   List<dynamic> _properties = [];
   bool _isLoading = true;
+  String _filter = 'all'; // 'all', 'available', 'taken'
 
   String? _propertyIdOf(dynamic property) {
     if (property is! Map) return null;
@@ -71,58 +72,178 @@ class _DealerPropertiesScreenState extends State<DealerPropertiesScreen> {
     }
   }
 
+  String? _resolvePropertyImage(dynamic property) {
+    if (property is! Map) return null;
+    if (property['main_image'] != null &&
+        property['main_image'].toString().trim().isNotEmpty) {
+      return property['main_image'].toString().trim().replaceAll('`', '');
+    }
+    if (property['images'] is List && (property['images'] as List).isNotEmpty) {
+      final firstImage = property['images'][0];
+      if (firstImage is Map && firstImage['url'] != null) {
+        return firstImage['url'].toString().trim().replaceAll('`', '');
+      }
+      if (firstImage is String) {
+        var path = firstImage.trim().replaceAll('`', '');
+        if (path.startsWith('http')) return path;
+        if (path.startsWith('/')) path = path.substring(1);
+        if (path.startsWith('assets/')) return 'https://houseforrent.site/$path';
+        if (path.startsWith('uploads/')) {
+          return 'https://houseforrent.site/php_backend/api/$path';
+        }
+        return 'https://houseforrent.site/assets/$path';
+      }
+    }
+    return null;
+  }
+
+  List<dynamic> get _filteredProperties {
+    if (_filter == 'all') return _properties;
+    return _properties.where((p) {
+      final st = (p['status'] ?? 'available').toString().toLowerCase();
+      final isTaken = ['taken', 'rented', 'sold', 'inactive'].contains(st);
+      return _filter == 'taken' ? isTaken : !isTaken;
+    }).toList();
+  }
+
+  Widget _filterChip(String key, String label, int count, bool isDark) {
+    const brandBrown = Color(0xFF5A3D31);
+    const brandGold = Color(0xFFFFC107);
+    final selected = _filter == key;
+    final activeBg = isDark ? brandGold : brandBrown;
+    final activeFg = isDark ? Colors.black87 : Colors.white;
+    return GestureDetector(
+      onTap: () => setState(() => _filter = key),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
+        decoration: BoxDecoration(
+          color: selected
+              ? activeBg
+              : (isDark ? const Color(0xFF1E1B18) : Colors.white),
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(
+            color: selected
+                ? activeBg
+                : (isDark
+                    ? Colors.white.withValues(alpha: 0.10)
+                    : Colors.black.withValues(alpha: 0.08)),
+          ),
+        ),
+        child: Text(
+          '$label ($count)',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: selected
+                ? activeFg
+                : (isDark ? Colors.white70 : Colors.black87),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final pagePadding = MediaQuery.sizeOf(context).width < 600 ? 16.0 : 32.0;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    const brandBrown = Color(0xFF5A3D31);
+    const brandGold = Color(0xFFFFC107);
+    final cardSurface = isDark ? const Color(0xFF1E1B18) : Colors.white;
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : Colors.black.withValues(alpha: 0.06);
+    final muted = isDark ? Colors.white60 : const Color(0xFF6B6560);
+
+    final availableCount = _properties.where((p) {
+      final st = (p['status'] ?? 'available').toString().toLowerCase();
+      return !['taken', 'rented', 'sold', 'inactive'].contains(st);
+    }).length;
+    final takenCount = _properties.length - availableCount;
+    final filtered = _filteredProperties;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // Modern Header + Filter Bar
         Padding(
-          padding: EdgeInsets.all(pagePadding),
-          child: Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 16,
-            runSpacing: 16,
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'My Properties',
-                style: textTheme.headlineSmall?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              ElevatedButton.icon(
-                onPressed: () async {
-                  final updated = await Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (context) => const DealerAddPropertyScreen(),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'My Properties',
+                          style: TextStyle(
+                            fontSize: 21,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: -0.3,
+                            color: isDark
+                                ? Colors.white
+                                : const Color(0xFF1F1A17),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${_properties.length} total listing${_properties.length == 1 ? '' : 's'}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: muted,
+                          ),
+                        ),
+                      ],
                     ),
-                  );
-                  if (updated == true && mounted) {
-                    _loadProperties();
-                  }
-                },
-                icon: const Icon(Icons.add, size: 18),
-                label: const Text(
-                  'Add New Property',
-                  style: TextStyle(fontWeight: FontWeight.bold),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(
-                    0xFFFFC107,
-                  ), // Updated to match yellow theme
-                  foregroundColor: Colors.black87,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 14,
                   ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
+                  FilledButton.icon(
+                    onPressed: () async {
+                      final updated = await Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) =>
+                              const DealerAddPropertyScreen(),
+                        ),
+                      );
+                      if (updated == true && mounted) {
+                        _loadProperties();
+                      }
+                    },
+                    icon: const Icon(Icons.add_rounded, size: 19),
+                    label: const Text(
+                      'Add New',
+                      style: TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: brandGold,
+                      foregroundColor: Colors.black87,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 15,
+                        vertical: 11,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      elevation: 0,
+                    ),
                   ),
-                  elevation: 0,
+                ],
+              ),
+              const SizedBox(height: 12),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _filterChip('all', 'All', _properties.length, isDark),
+                    const SizedBox(width: 8),
+                    _filterChip('available', 'Available', availableCount, isDark),
+                    const SizedBox(width: 8),
+                    _filterChip('taken', 'Taken', takenCount, isDark),
+                  ],
                 ),
               ),
             ],
@@ -130,565 +251,361 @@ class _DealerPropertiesScreenState extends State<DealerPropertiesScreen> {
         ),
 
         Expanded(
-          child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: pagePadding),
-            child: Container(
-              width: double.infinity,
-              decoration: BoxDecoration(
-                color: colors.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: colors.outlineVariant),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (_isLoading)
-                    const Expanded(child: SkeletonDealerProperties())
-                  else if (_properties.isEmpty)
-                    Expanded(
-                      child: Center(
-                        child: Text(
-                          'No properties found. Add one!',
-                          style: TextStyle(color: colors.onSurfaceVariant),
+          child: _isLoading
+              ? const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16),
+                  child: SkeletonDealerProperties(),
+                )
+              : filtered.isEmpty
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(28),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.all(18),
+                              decoration: BoxDecoration(
+                                color: brandBrown.withValues(alpha: 0.10),
+                                shape: BoxShape.circle,
+                              ),
+                              child: Icon(
+                                Icons.home_work_outlined,
+                                size: 38,
+                                color: isDark ? brandGold : brandBrown,
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            Text(
+                              _properties.isEmpty
+                                  ? 'No properties yet'
+                                  : 'No listings match this filter',
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              _properties.isEmpty
+                                  ? 'Tap "Add New" to publish your first house or apartment.'
+                                  : 'Switch to All to see all of your properties.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 13, color: muted),
+                            ),
+                          ],
                         ),
                       ),
                     )
-                  else
-                    Expanded(
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          return SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: ConstrainedBox(
-                              constraints: BoxConstraints(
-                                minWidth: constraints.maxWidth > 1108
-                                    ? constraints.maxWidth
-                                    : 1108,
-                              ), // 300+120+120+100+120+120+180 + 48 padding
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 24,
-                                      vertical: 16,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: colors.surfaceContainerHighest,
-                                      borderRadius: const BorderRadius.vertical(
-                                        top: Radius.circular(12),
+                  : RefreshIndicator(
+                      color: brandBrown,
+                      onRefresh: _loadProperties,
+                      child: ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+                        itemCount: filtered.length,
+                        itemBuilder: (context, index) {
+                          final property = filtered[index];
+                          final title =
+                              (property['title'] ?? 'Untitled Property')
+                                  .toString();
+                          final location =
+                              (property['location'] ?? 'Location not set')
+                                  .toString();
+                          final type =
+                              (property['property_type'] ??
+                                      property['type'] ??
+                                      'House')
+                                  .toString();
+                          final currency =
+                              (property['currency'] ?? 'ZMW').toString();
+                          final price = (property['price'] ?? '0').toString();
+                          final views = property['views'] ?? 0;
+                          final rawStatus =
+                              (property['status'] ?? 'available').toString();
+                          final isTaken = [
+                            'taken',
+                            'rented',
+                            'sold',
+                            'inactive',
+                          ].contains(rawStatus.toLowerCase());
+                          final imageUrl = _resolvePropertyImage(property);
+
+                          return Container(
+                            margin: const EdgeInsets.only(bottom: 12),
+                            decoration: BoxDecoration(
+                              color: cardSurface,
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(color: borderColor),
+                              boxShadow: isDark
+                                  ? null
+                                  : [
+                                      BoxShadow(
+                                        color: Colors.black
+                                            .withValues(alpha: 0.035),
+                                        blurRadius: 12,
+                                        offset: const Offset(0, 3),
                                       ),
-                                      border: Border(
-                                        bottom: BorderSide(
-                                          color: colors.outlineVariant,
-                                        ),
-                                      ),
-                                    ),
+                                    ],
+                            ),
+                            child: Column(
+                              children: [
+                                InkWell(
+                                  borderRadius: const BorderRadius.vertical(
+                                    top: Radius.circular(18),
+                                  ),
+                                  onTap: () => _viewProperty(property),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(12),
                                     child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
-                                        SizedBox(
-                                          width: 300,
-                                          child: Text(
-                                            'PROPERTY',
-                                            style: textTheme.labelLarge
-                                                ?.copyWith(
-                                                  fontWeight: FontWeight.bold,
-                                                ),
+                                        // Thumbnail
+                                        ClipRRect(
+                                          borderRadius:
+                                              BorderRadius.circular(14),
+                                          child: Container(
+                                            width: 84,
+                                            height: 84,
+                                            color: isDark
+                                                ? Colors.white
+                                                    .withValues(alpha: 0.06)
+                                                : const Color(0xFFF3EFEA),
+                                            child: imageUrl != null
+                                                ? Image.network(
+                                                    imageUrl,
+                                                    fit: BoxFit.cover,
+                                                    errorBuilder: (_, __, ___) =>
+                                                        Icon(
+                                                      Icons.home_work_outlined,
+                                                      color: muted,
+                                                      size: 28,
+                                                    ),
+                                                  )
+                                                : Icon(
+                                                    Icons.home_work_outlined,
+                                                    color: muted,
+                                                    size: 28,
+                                                  ),
                                           ),
                                         ),
-                                        SizedBox(
-                                          width: 120,
-                                          child: Text(
-                                            'TYPE',
-                                            style: textTheme.labelLarge
-                                                ?.copyWith(
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                          ),
-                                        ),
-                                        SizedBox(
-                                          width: 120,
-                                          child: Text(
-                                            'PRICE',
-                                            style: textTheme.labelLarge
-                                                ?.copyWith(
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                          ),
-                                        ),
-                                        SizedBox(
-                                          width: 100,
-                                          child: Text(
-                                            'VIEWS',
-                                            style: textTheme.labelLarge
-                                                ?.copyWith(
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                          ),
-                                        ),
-                                        SizedBox(
-                                          width: 120,
-                                          child: Text(
-                                            'STATUS',
-                                            style: textTheme.labelLarge
-                                                ?.copyWith(
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                          ),
-                                        ),
-                                        SizedBox(
-                                          width: 120,
-                                          child: Text(
-                                            'DATE ADDED',
-                                            style: textTheme.labelLarge
-                                                ?.copyWith(
-                                                  fontWeight: FontWeight.bold,
-                                                ),
-                                          ),
-                                        ),
-                                        SizedBox(
-                                          width: 180,
-                                          child: Text(
-                                            'ACTIONS',
-                                            style: textTheme.labelLarge
-                                                ?.copyWith(
-                                                  fontWeight: FontWeight.bold,
-                                                ),
+                                        const SizedBox(width: 12),
+                                        // Details
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Row(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Expanded(
+                                                    child: Text(
+                                                      title,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontWeight:
+                                                            FontWeight.w800,
+                                                        fontSize: 15,
+                                                        color: isDark
+                                                            ? Colors.white
+                                                            : const Color(
+                                                                0xFF1F1A17,
+                                                              ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Container(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 3,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: isTaken
+                                                          ? Colors.orange
+                                                              .withValues(
+                                                                alpha: 0.14,
+                                                              )
+                                                          : Colors.green
+                                                              .withValues(
+                                                                alpha: 0.14,
+                                                              ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            99,
+                                                          ),
+                                                    ),
+                                                    child: Text(
+                                                      rawStatus.toUpperCase(),
+                                                      style: TextStyle(
+                                                        fontSize: 10,
+                                                        fontWeight:
+                                                            FontWeight.w800,
+                                                        color: isTaken
+                                                            ? Colors.orange
+                                                                .shade800
+                                                            : Colors.green
+                                                                .shade700,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                              const SizedBox(height: 4),
+                                              Row(
+                                                children: [
+                                                  Icon(
+                                                    Icons.location_on_outlined,
+                                                    size: 13.5,
+                                                    color: muted,
+                                                  ),
+                                                  const SizedBox(width: 3),
+                                                  Expanded(
+                                                    child: Text(
+                                                      location,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: 12.5,
+                                                        color: muted,
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                              const SizedBox(height: 8),
+                                              Row(
+                                                children: [
+                                                  Text(
+                                                    '$currency $price',
+                                                    style: TextStyle(
+                                                      fontSize: 15.5,
+                                                      fontWeight:
+                                                          FontWeight.w900,
+                                                      color: isDark
+                                                          ? brandGold
+                                                          : brandBrown,
+                                                    ),
+                                                  ),
+                                                  const Spacer(),
+                                                  Container(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 3,
+                                                    ),
+                                                    decoration: BoxDecoration(
+                                                      color: isDark
+                                                          ? Colors.white
+                                                              .withValues(
+                                                                alpha: 0.06,
+                                                              )
+                                                          : const Color(
+                                                              0xFFF5F2EE,
+                                                            ),
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            99,
+                                                          ),
+                                                    ),
+                                                    child: Row(
+                                                      mainAxisSize:
+                                                          MainAxisSize.min,
+                                                      children: [
+                                                        Icon(
+                                                          Icons
+                                                              .visibility_outlined,
+                                                          size: 13,
+                                                          color: muted,
+                                                        ),
+                                                        const SizedBox(
+                                                          width: 4,
+                                                        ),
+                                                        Text(
+                                                          '$views',
+                                                          style: TextStyle(
+                                                            fontSize: 11.5,
+                                                            fontWeight:
+                                                                FontWeight.w700,
+                                                            color: muted,
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ],
                                           ),
                                         ),
                                       ],
                                     ),
                                   ),
-                                  Expanded(
-                                    child: SizedBox(
-                                      width: constraints.maxWidth > 1108
-                                          ? constraints.maxWidth
-                                          : 1108,
-                                      child: ListView.separated(
-                                        itemCount: _properties.length,
-                                        separatorBuilder: (context, index) =>
-                                            const Divider(height: 1),
-                                        itemBuilder: (context, index) {
-                                          final property = _properties[index];
-                                          final title =
-                                              property['title'] ??
-                                              'Unknown Property';
-                                          final location =
-                                              property['location'] ??
-                                              'Unknown Location';
-                                          final type =
-                                              property['property_type'] ??
-                                              property['type'] ??
-                                              'House';
-                                          final currency =
-                                              property['currency'] ?? 'ZMW';
-                                          final price =
-                                              property['price'] ?? '0';
-                                          final views = property['views'] ?? 0;
-                                          final status =
-                                              property['status'] ?? 'Available';
-
-                                          // Mock date for UI display if not available in API
-                                          final dateStr =
-                                              property['created_at'] ??
-                                              'Mar 02, 2026';
-                                          final parts = dateStr
-                                              .toString()
-                                              .split(' ');
-                                          final displayDate = parts.isNotEmpty
-                                              ? parts[0]
-                                              : 'Mar 02, 2026';
-
-                                          return Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 24,
-                                              vertical: 16,
-                                            ),
-                                            child: Row(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.center,
-                                              children: [
-                                                SizedBox(
-                                                  width: 300,
-                                                  child: Row(
-                                                    children: [
-                                                      Container(
-                                                        width: 48,
-                                                        height: 48,
-                                                        decoration: BoxDecoration(
-                                                          color: colors
-                                                              .surfaceContainerHighest,
-                                                          borderRadius:
-                                                              BorderRadius.circular(
-                                                                8,
-                                                              ),
-                                                        ),
-                                                        child: (() {
-                                                          String? imageUrl;
-
-                                                          if (property['main_image'] !=
-                                                                  null &&
-                                                              property['main_image']
-                                                                  .toString()
-                                                                  .isNotEmpty) {
-                                                            String mainImg =
-                                                                property['main_image']
-                                                                    .toString()
-                                                                    .trim();
-                                                            mainImg = mainImg
-                                                                .replaceAll(
-                                                                  '`',
-                                                                  '',
-                                                                );
-                                                            imageUrl = mainImg;
-                                                          } else if (property['images'] !=
-                                                                  null &&
-                                                              property['images']
-                                                                  .isNotEmpty) {
-                                                            var firstImage =
-                                                                property['images'][0];
-                                                            if (firstImage
-                                                                    is Map &&
-                                                                firstImage['url'] !=
-                                                                    null) {
-                                                              String urlStr =
-                                                                  firstImage['url']
-                                                                      .toString()
-                                                                      .trim();
-                                                              urlStr = urlStr
-                                                                  .replaceAll(
-                                                                    '`',
-                                                                    '',
-                                                                  );
-                                                              imageUrl = urlStr;
-                                                            } else if (firstImage
-                                                                is String) {
-                                                              String path =
-                                                                  firstImage
-                                                                      .trim();
-                                                              path = path
-                                                                  .replaceAll(
-                                                                    '`',
-                                                                    '',
-                                                                  );
-
-                                                              if (path
-                                                                  .startsWith(
-                                                                    'http',
-                                                                  )) {
-                                                                imageUrl = path;
-                                                              } else {
-                                                                if (path
-                                                                    .startsWith(
-                                                                      '/',
-                                                                    ))
-                                                                  path = path
-                                                                      .substring(
-                                                                        1,
-                                                                      );
-                                                                if (path
-                                                                    .startsWith(
-                                                                      'assets/',
-                                                                    )) {
-                                                                  imageUrl =
-                                                                      'https://houseforrent.site/$path';
-                                                                } else if (path
-                                                                    .startsWith(
-                                                                      'uploads/',
-                                                                    )) {
-                                                                  imageUrl =
-                                                                      'https://houseforrent.site/php_backend/api/$path';
-                                                                } else {
-                                                                  if (!path
-                                                                      .startsWith(
-                                                                        'assets/',
-                                                                      )) {
-                                                                    imageUrl =
-                                                                        'https://houseforrent.site/assets/$path';
-                                                                  } else {
-                                                                    imageUrl =
-                                                                        'https://houseforrent.site/$path';
-                                                                  }
-                                                                }
-                                                              }
-                                                            }
-                                                          }
-                                                          return imageUrl !=
-                                                                  null
-                                                              ? ClipRRect(
-                                                                  borderRadius:
-                                                                      BorderRadius.circular(
-                                                                        8,
-                                                                      ),
-                                                                  child: Image.network(
-                                                                    imageUrl,
-                                                                    fit: BoxFit
-                                                                        .cover,
-                                                                    errorBuilder:
-                                                                        (
-                                                                          context,
-                                                                          error,
-                                                                          stackTrace,
-                                                                        ) => Icon(
-                                                                          Icons
-                                                                              .image,
-                                                                          color: Colors
-                                                                              .grey
-                                                                              .shade400,
-                                                                        ),
-                                                                  ),
-                                                                )
-                                                              : Icon(
-                                                                  Icons.home,
-                                                                  color: Colors
-                                                                      .grey
-                                                                      .shade600,
-                                                                );
-                                                        })(),
-                                                      ),
-                                                      const SizedBox(width: 16),
-                                                      Expanded(
-                                                        child: Column(
-                                                          crossAxisAlignment:
-                                                              CrossAxisAlignment
-                                                                  .start,
-                                                          mainAxisSize:
-                                                              MainAxisSize.min,
-                                                          children: [
-                                                            Text(
-                                                              title,
-                                                              style: const TextStyle(
-                                                                fontWeight:
-                                                                    FontWeight
-                                                                        .bold,
-                                                                fontSize: 15,
-                                                              ),
-                                                              maxLines: 1,
-                                                              overflow:
-                                                                  TextOverflow
-                                                                      .ellipsis,
-                                                            ),
-                                                            const SizedBox(
-                                                              height: 4,
-                                                            ),
-                                                            Row(
-                                                              children: [
-                                                                Icon(
-                                                                  Icons
-                                                                      .location_on_outlined,
-                                                                  size: 14,
-                                                                  color: colors
-                                                                      .onSurfaceVariant,
-                                                                ),
-                                                                const SizedBox(
-                                                                  width: 4,
-                                                                ),
-                                                                Expanded(
-                                                                  child: Text(
-                                                                    location,
-                                                                    style: TextStyle(
-                                                                      color: colors
-                                                                          .onSurfaceVariant,
-                                                                      fontSize:
-                                                                          13,
-                                                                    ),
-                                                                    maxLines: 1,
-                                                                    overflow:
-                                                                        TextOverflow
-                                                                            .ellipsis,
-                                                                  ),
-                                                                ),
-                                                              ],
-                                                            ),
-                                                          ],
-                                                        ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                                SizedBox(
-                                                  width: 120,
-                                                  child: Text(
-                                                    type,
-                                                    style: TextStyle(
-                                                      color: colors
-                                                          .onSurfaceVariant,
-                                                      fontWeight:
-                                                          FontWeight.w500,
-                                                    ),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                  ),
-                                                ),
-                                                SizedBox(
-                                                  width: 120,
-                                                  child: Text(
-                                                    '$currency $price',
-                                                    style: const TextStyle(
-                                                      fontWeight:
-                                                          FontWeight.bold,
-                                                      color: Color(0xFFFFC107),
-                                                    ),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                  ),
-                                                ),
-                                                SizedBox(
-                                                  width: 100,
-                                                  child: Align(
-                                                    alignment:
-                                                        Alignment.centerLeft,
-                                                    child: Container(
-                                                      padding:
-                                                          const EdgeInsets.symmetric(
-                                                            horizontal: 8,
-                                                            vertical: 4,
-                                                          ),
-                                                      decoration: BoxDecoration(
-                                                        color: colors
-                                                            .surfaceContainerHighest,
-                                                        borderRadius:
-                                                            BorderRadius.circular(
-                                                              12,
-                                                            ),
-                                                      ),
-                                                      child: Row(
-                                                        mainAxisSize:
-                                                            MainAxisSize.min,
-                                                        children: [
-                                                          Icon(
-                                                            Icons
-                                                                .remove_red_eye,
-                                                            size: 14,
-                                                            color: colors
-                                                                .onSurfaceVariant,
-                                                          ),
-                                                          const SizedBox(
-                                                            width: 4,
-                                                          ),
-                                                          Flexible(
-                                                            child: Text(
-                                                              '$views',
-                                                              style: TextStyle(
-                                                                fontSize: 12,
-                                                                color: colors
-                                                                    .onSurfaceVariant,
-                                                              ),
-                                                              overflow:
-                                                                  TextOverflow
-                                                                      .ellipsis,
-                                                            ),
-                                                          ),
-                                                        ],
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ),
-                                                SizedBox(
-                                                  width: 120,
-                                                  child: Align(
-                                                    alignment:
-                                                        Alignment.centerLeft,
-                                                    child: Container(
-                                                      padding:
-                                                          const EdgeInsets.symmetric(
-                                                            horizontal: 8,
-                                                            vertical: 4,
-                                                          ),
-                                                      decoration: BoxDecoration(
-                                                        color: Colors
-                                                            .green
-                                                            .shade50,
-                                                        borderRadius:
-                                                            BorderRadius.circular(
-                                                              12,
-                                                            ),
-                                                      ),
-                                                      child: Text(
-                                                        status.toUpperCase(),
-                                                        style: TextStyle(
-                                                          color: Colors
-                                                              .green
-                                                              .shade700,
-                                                          fontSize: 12,
-                                                          fontWeight:
-                                                              FontWeight.bold,
-                                                        ),
-                                                        textAlign:
-                                                            TextAlign.center,
-                                                        maxLines: 1,
-                                                        overflow: TextOverflow
-                                                            .ellipsis,
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ),
-                                                SizedBox(
-                                                  width: 120,
-                                                  child: Text(
-                                                    displayDate,
-                                                    style: TextStyle(
-                                                      color: colors
-                                                          .onSurfaceVariant,
-                                                    ),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                  ),
-                                                ),
-                                                SizedBox(
-                                                  width:
-                                                      180, // Use explicit width instead of Expanded to fix 'no size' error
-                                                  child: Wrap(
-                                                    spacing: 4,
-                                                    runSpacing: 4,
-                                                    children: [
-                                                      _buildActionButton(
-                                                        Icons.edit_outlined,
-                                                        () => _editProperty(
-                                                          property,
-                                                        ),
-                                                      ),
-                                                      _buildStatusToggleAction(
-                                                        property,
-                                                      ),
-                                                      _buildActionButton(
-                                                        Icons
-                                                            .visibility_outlined,
-                                                        () => _viewProperty(
-                                                          property,
-                                                        ),
-                                                      ),
-                                                      _buildActionButton(
-                                                        Icons.delete_outline,
-                                                        () =>
-                                                            _confirmDeleteProperty(
-                                                              property,
-                                                            ),
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          );
-                                        },
-                                      ),
-                                    ),
+                                ),
+                                Divider(height: 1, color: borderColor),
+                                // Clean Bottom Action Strip
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 8,
                                   ),
-                                ],
-                              ),
+                                  child: Row(
+                                    children: [
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 9,
+                                          vertical: 4,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: brandBrown.withValues(
+                                            alpha: 0.08,
+                                          ),
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                        ),
+                                        child: Text(
+                                          type,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: isDark
+                                                ? brandGold
+                                                : brandBrown,
+                                          ),
+                                        ),
+                                      ),
+                                      const Spacer(),
+                                      _buildActionButton(
+                                        Icons.visibility_outlined,
+                                        () => _viewProperty(property),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      _buildActionButton(
+                                        Icons.edit_outlined,
+                                        () => _editProperty(property),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      _buildStatusToggleAction(property),
+                                      const SizedBox(width: 6),
+                                      _buildActionButton(
+                                        Icons.delete_outline_rounded,
+                                        () => _confirmDeleteProperty(property),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                             ),
                           );
                         },
                       ),
                     ),
-                ],
-              ),
-            ),
-          ),
         ),
       ],
     );

@@ -1,8 +1,15 @@
 <?php 
- header('Content-Type: application/json'); 
- header('Access-Control-Allow-Origin: *'); 
- header('Access-Control-Allow-Methods: GET, POST, OPTIONS'); 
- header('Access-Control-Allow-Headers: Content-Type, Authorization'); 
+ header('Content-Type: application/json; charset=UTF-8'); 
+ header('Access-Control-Allow-Methods: POST, OPTIONS'); 
+ header('Access-Control-Allow-Headers: Content-Type, Authorization, X-App-Timestamp, X-App-Signature'); 
+ header('Cache-Control: no-store, no-cache, must-revalidate, private');
+ header('X-Content-Type-Options: nosniff');
+ if (is_file(__DIR__ . '/../php_backend/api/includes/hr_cors.php')) {
+     require_once __DIR__ . '/../php_backend/api/includes/hr_cors.php';
+     if (function_exists('hr_apply_cors')) {
+         hr_apply_cors('POST, OPTIONS');
+     }
+ } 
  
  // Adjusted paths to reach php_backend/config
  require_once '../php_backend/config/config.php'; 
@@ -28,6 +35,38 @@ if (file_exists($limiterPath)) {
  if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { 
      http_response_code(200); 
      exit(); 
+ }
+
+ // SECURITY: POST-only + App HMAC-SHA256 signature + Verified Bearer JWT (blocks browsers/curl/scrapers)
+ if (strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) !== 'POST') {
+     http_response_code(403);
+     echo json_encode(['status' => 'error', 'message' => 'Forbidden']);
+     exit;
+ }
+
+ $tsRaw = trim((string) ($_SERVER['HTTP_X_APP_TIMESTAMP'] ?? ''));
+ $sigRaw = strtolower(trim((string) ($_SERVER['HTTP_X_APP_SIGNATURE'] ?? '')));
+ if (($tsRaw === '' || $sigRaw === '') && function_exists('getallheaders')) {
+     foreach (getallheaders() as $hName => $hVal) {
+         if (strcasecmp((string) $hName, 'X-App-Timestamp') === 0 && $tsRaw === '') {
+             $tsRaw = trim((string) $hVal);
+         } elseif (strcasecmp((string) $hName, 'X-App-Signature') === 0 && $sigRaw === '') {
+             $sigRaw = strtolower(trim((string) $hVal));
+         }
+     }
+ }
+ $appSecret = defined('APP_REQUEST_SECRET') && trim((string) APP_REQUEST_SECRET) !== ''
+     ? (string) APP_REQUEST_SECRET
+     : 'HR_Afr1ca_AppSig_2026_v1_9xK4mP8qW2';
+ $sigOk = false;
+ if ($tsRaw !== '' && $sigRaw !== '' && ctype_digit($tsRaw) && abs(time() - (int) $tsRaw) <= 600) {
+     $expectedSig = hash_hmac('sha256', $tsRaw . ':POST:/api/referral.php', $appSecret);
+     $sigOk = hash_equals($expectedSig, $sigRaw);
+ }
+ if (!$sigOk) {
+     http_response_code(403);
+     echo json_encode(['status' => 'error', 'message' => 'Forbidden']);
+     exit;
  } 
  
  $data = json_decode(file_get_contents('php://input'), true); 
@@ -35,31 +74,19 @@ if (file_exists($limiterPath)) {
  if (empty($data)) $data = $_GET; 
  
  $action = strtolower(trim((string)($data['action'] ?? 'dashboard'))); 
- $user_id = $data['user_id'] ?? $_POST['user_id'] ?? $_GET['user_id'] ?? ''; 
- 
- if (empty($user_id)) { 
-     $headers = function_exists('getallheaders') ? getallheaders() : []; 
-     $authorization = $headers['Authorization'] ?? $headers['authorization'] ?? ($_SERVER['HTTP_AUTHORIZATION'] ?? ''); 
- 
-     if (!empty($authorization) && stripos($authorization, 'Bearer ') === 0) { 
-         $token = trim(substr($authorization, 7)); 
-         $tokenParts = explode('.', $token); 
-         if (count($tokenParts) === 3) { 
-             $payload = json_decode(base64_decode($tokenParts[1]), true); 
-             if (!empty($payload['id'])) { 
-                 $user_id = $payload['id']; 
-             } 
-         } 
-     } 
- } 
- 
- if (empty($user_id)) { 
-     echo json_encode([ 
-         'status' => 'error', 
-         'message' => 'User ID is required' 
-     ]); 
-     exit; 
- } 
+
+ // SECURITY: Always verify Bearer JWT cryptographically — never trust client-supplied user_id or unsigned base64 JWTs!
+ require_once __DIR__ . '/../php_backend/api/auth.php';
+ $authUser = verifyToken();
+ if (!$authUser || empty($authUser['id'])) {
+     http_response_code(401);
+     echo json_encode([
+         'status' => 'error',
+         'message' => 'Unauthorized'
+     ]);
+     exit;
+ }
+ $user_id = (int) $authUser['id']; 
  
  try { 
      $db = new Database(); 

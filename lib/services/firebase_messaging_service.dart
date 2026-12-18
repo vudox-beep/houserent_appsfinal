@@ -60,7 +60,10 @@ class FirebaseMessagingService {
     FirebaseMessaging.onMessage.listen((message) async {
       final notification = message.notification;
       final title = notification?.title ?? message.data['title']?.toString();
-      final body = notification?.body ?? message.data['body']?.toString();
+      final body =
+          notification?.body ??
+          message.data['body']?.toString() ??
+          message.data['message']?.toString();
       if (body == null || body.trim().isEmpty) return;
 
       final type = message.data['type']?.toString();
@@ -83,6 +86,25 @@ class FirebaseMessagingService {
         data: message.data,
       );
     });
+
+    FirebaseMessaging.onMessageOpenedApp.listen((message) {
+      NotificationService.handleNotificationTapData({
+        ...message.data,
+        'title': message.notification?.title ?? message.data['title']?.toString() ?? '',
+        'body': message.notification?.body ?? message.data['body']?.toString() ?? message.data['message']?.toString() ?? '',
+      });
+    });
+
+    try {
+      final initialMessage = await _messaging.getInitialMessage();
+      if (initialMessage != null) {
+        NotificationService.handleNotificationTapData({
+          ...initialMessage.data,
+          'title': initialMessage.notification?.title ?? initialMessage.data['title']?.toString() ?? '',
+          'body': initialMessage.notification?.body ?? initialMessage.data['body']?.toString() ?? initialMessage.data['message']?.toString() ?? '',
+        });
+      }
+    } catch (_) {}
 
     _messaging.onTokenRefresh.listen((token) async {
       try {

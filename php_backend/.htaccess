@@ -1,0 +1,18 @@
+Options -Indexes
+# Do not inherit the public site's .php → clean-URL redirects.
+# Flutter posts to *.php under /php_backend/api/.
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteOptions InheritNone
+# Flutter calls some dealer APIs without .php (e.g. /dealer/tenants/add_tenant).
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteCond %{REQUEST_FILENAME}.php -f
+RewriteRule ^(.*)$ $1.php [L,QSA]
+</IfModule>
+<FilesMatch "\.(sql|bak|log|md|zip|json)$">
+    Require all denied
+</FilesMatch>
+<FilesMatch "^(db\.php|config\.php|phpinfo\.php|debug_.*\.php|create_admin\.php|create_dealer\.php)$">
+    Require all denied
+</FilesMatch>

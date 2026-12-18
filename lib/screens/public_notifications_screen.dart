@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/session_storage.dart';
 
 import '../services/api_service.dart';
 import '../utils/app_error.dart';
+import '../widgets/app_logo.dart';
+import '../widgets/nav_badges.dart';
 
 class PublicNotificationsScreen extends StatefulWidget {
   const PublicNotificationsScreen({super.key});
@@ -17,6 +20,7 @@ class _PublicNotificationsScreenState extends State<PublicNotificationsScreen> {
   bool _isLoggedIn = false;
   bool _isCheckingAuth = true;
   String _userRole = 'tenant';
+  int _houseHuntBadgeCount = 0;
 
   List<dynamic> _notifications = [];
   bool _isLoading = true;
@@ -26,11 +30,18 @@ class _PublicNotificationsScreenState extends State<PublicNotificationsScreen> {
   void initState() {
     super.initState();
     _checkAuthAndLoad();
+    _loadHouseHuntBadge();
+  }
+
+  Future<void> _loadHouseHuntBadge() async {
+    final count = await ApiService.fetchTenantRequestsCount();
+    if (!mounted) return;
+    setState(() => _houseHuntBadgeCount = count);
   }
 
   Future<void> _checkAuthAndLoad() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = (prefs.getString('token') ?? '').trim();
+    final token = (await SessionStorage.getToken()).trim();
     final loggedIn = token.isNotEmpty;
     final role = (prefs.getString('role') ?? 'tenant').trim();
 
@@ -82,12 +93,6 @@ class _PublicNotificationsScreenState extends State<PublicNotificationsScreen> {
         }
       });
     } catch (_) {}
-  }
-
-  void _clearMessages() {
-    setState(() {
-      _notifications = [];
-    });
   }
 
   Future<void> _markRead(dynamic notif) async {
@@ -163,8 +168,10 @@ class _PublicNotificationsScreenState extends State<PublicNotificationsScreen> {
       return;
     }
     if (index == 2) {
-      return; // current page
+      context.go('/tenant-requests');
+      return;
     }
+    if (index == 3) return; // Alerts — current
     if (!_isLoggedIn) {
       context.go('/login');
       return;
@@ -172,33 +179,55 @@ class _PublicNotificationsScreenState extends State<PublicNotificationsScreen> {
     if (_userRole == 'dealer') {
       context.go('/dealer-dashboard');
     } else {
-      context.go('/tenant-dashboard', extra: {'tab': 3});
+      context.go('/tenant-dashboard', extra: {'tab': 4});
     }
   }
 
   BottomNavigationBar _buildBottomBar() {
+    final unreadCount = _notifications.where((n) => n['is_read'] == 0).length;
     return BottomNavigationBar(
       currentIndex: 3,
       type: BottomNavigationBarType.fixed,
       elevation: 16,
       onTap: _onBottomTapped,
-      items: const [
-        BottomNavigationBarItem(icon: Icon(Icons.home), label: 'Home'),
-        BottomNavigationBarItem(
+      items: [
+        const BottomNavigationBarItem(icon: Icon(Icons.home), label: 'Home'),
+        const BottomNavigationBarItem(
           icon: Icon(Icons.favorite_border),
           activeIcon: Icon(Icons.favorite),
           label: 'Saved',
         ),
         BottomNavigationBarItem(
-          icon: Icon(Icons.search),
+          icon: NavBadgeIcon(
+            icon: Icons.campaign_outlined,
+            activeIcon: Icons.campaign,
+            active: false,
+            count: _houseHuntBadgeCount,
+          ),
+          activeIcon: NavBadgeIcon(
+            icon: Icons.campaign_outlined,
+            activeIcon: Icons.campaign,
+            active: true,
+            count: _houseHuntBadgeCount,
+          ),
           label: 'House Request',
         ),
         BottomNavigationBarItem(
-          icon: Icon(Icons.notifications_none),
-          activeIcon: Icon(Icons.notifications),
+          icon: NavBadgeIcon(
+            icon: Icons.notifications_none,
+            activeIcon: Icons.notifications,
+            active: false,
+            count: unreadCount,
+          ),
+          activeIcon: NavBadgeIcon(
+            icon: Icons.notifications_none,
+            activeIcon: Icons.notifications,
+            active: true,
+            count: unreadCount,
+          ),
           label: 'Alerts',
         ),
-        BottomNavigationBarItem(
+        const BottomNavigationBarItem(
           icon: Icon(Icons.person_outline),
           activeIcon: Icon(Icons.person),
           label: 'Profile',
@@ -217,15 +246,15 @@ class _PublicNotificationsScreenState extends State<PublicNotificationsScreen> {
 
     if (!_isLoggedIn) {
       return Scaffold(
-        backgroundColor: Colors.white,
+        backgroundColor: const Color(0xFFF6F5F2),
         appBar: AppBar(
-          backgroundColor: const Color(0xFFFFC107),
-          title: const Text(
-            'Notifications',
-            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-          ),
+          backgroundColor: const Color(0xFF5A3D31),
+          foregroundColor: Colors.white,
+          elevation: 0,
+          centerTitle: false,
+          title: const AppBrand(textColor: Colors.white, logoSize: 30, fontSize: 17),
           leading: IconButton(
-            icon: const Icon(Icons.arrow_back, color: Colors.white),
+            icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20, color: Colors.white),
             onPressed: () {
               if (context.canPop()) {
                 context.pop();
@@ -238,26 +267,80 @@ class _PublicNotificationsScreenState extends State<PublicNotificationsScreen> {
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.lock_outline, size: 56, color: Colors.black54),
-                const SizedBox(height: 12),
-                const Text(
-                  'Login to view messages',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 16),
-                ElevatedButton(
-                  onPressed: () => context.go('/login'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFFFFC107),
-                    foregroundColor: Colors.black87,
+            child: Container(
+              width: double.infinity,
+              constraints: const BoxConstraints(maxWidth: 380),
+              padding: const EdgeInsets.all(26),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: const Color(0xFFEAE5E0)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.05),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
                   ),
-                  child: const Text('Login'),
-                ),
-              ],
+                ],
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 68,
+                    height: 68,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFC107).withOpacity(0.18),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.notifications_active_rounded,
+                      size: 34,
+                      color: Color(0xFF5A3D31),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Sign in to view your alerts',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF1E1A18),
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Get instant property updates, landlord replies, and rent savings notices in one place.',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      color: Color(0xFF6B6560),
+                      height: 1.4,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton.icon(
+                      onPressed: () => context.go('/login'),
+                      icon: const Icon(Icons.login_rounded, size: 18),
+                      label: const Text(
+                        'Sign In',
+                        style: TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF5A3D31),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -266,31 +349,29 @@ class _PublicNotificationsScreenState extends State<PublicNotificationsScreen> {
     }
 
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: const Color(0xFFF6F5F2),
       appBar: AppBar(
-        backgroundColor: const Color(0xFFFFC107),
-        title: Text(
-          unreadCount > 0 ? 'Notifications ($unreadCount)' : 'Notifications',
-          style: const TextStyle(
-            color: Colors.white,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
+        backgroundColor: const Color(0xFF5A3D31),
+        foregroundColor: Colors.white,
+        elevation: 0,
+        centerTitle: false,
+        title: const AppBrand(textColor: Colors.white, logoSize: 30, fontSize: 17),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh, color: Colors.white),
-            onPressed: _loadNotifications,
-            tooltip: 'Refresh',
-          ),
-          TextButton(
-            onPressed: _notifications.isEmpty ? null : _clearMessages,
-            child: const Text(
-              'Clear',
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w700,
+          if (unreadCount > 0)
+            TextButton(
+              onPressed: _markAllRead,
+              child: const Text(
+                'Read all',
+                style: TextStyle(
+                  color: Color(0xFFFFC107),
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
+          IconButton(
+            icon: const Icon(Icons.refresh_rounded, color: Colors.white),
+            onPressed: _loadNotifications,
+            tooltip: 'Refresh',
           ),
         ],
       ),

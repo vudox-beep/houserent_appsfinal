@@ -4,6 +4,10 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'session_guard.dart';
+import 'session_storage.dart';
+import 'app_request_signer.dart';
+
 class HomeBannerItem {
   const HomeBannerItem({
     required this.imageUrl,
@@ -34,7 +38,7 @@ class ApiService {
     String filePath,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final role = (prefs.getString('role') ?? 'dealer').toLowerCase();
 
     final endpoint = role == 'agent'
@@ -90,14 +94,15 @@ class ApiService {
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
 
-        if (data['status'] == 'error') {
+        if (data['status'] == 'error' ||
+            data['status'] == '2fa_required' ||
+            data['requires_2fa'] == true) {
           return data;
         }
 
         final prefs = await SharedPreferences.getInstance();
-        await prefs.setString(
-          'token',
-          data['user']['token'] ?? data['token'] ?? '',
+        await SessionStorage.setToken(
+          (data['user']?['token'] ?? data['token'] ?? '').toString(),
         );
         await prefs.setString(
           'role',
@@ -120,6 +125,191 @@ class ApiService {
     } catch (e) {
       throw Exception('Please check your internet connection and try again.');
     }
+  }
+
+  // --- Two-Factor Authentication (2FA) ---
+
+  static Future<Map<String, dynamic>> getTwoFactorStatus() async {
+    final token = await SessionStorage.getToken();
+    final response = await http.post(
+      Uri.parse('$baseUrl/auth/two_factor.php'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({'action': 'status'}),
+    );
+    await SessionGuard.considerResponse(response);
+    final decoded = _decodeJsonObjectSafe(response.body);
+    if (response.statusCode == 200 && decoded['status'] == 'success') {
+      return decoded;
+    }
+    throw Exception(
+      decoded['message']?.toString() ?? 'Could not load 2FA status.',
+    );
+  }
+
+  static Future<Map<String, dynamic>> requestTwoFactorChange({
+    required bool enable,
+  }) async {
+    final token = await SessionStorage.getToken();
+    final response = await http.post(
+      Uri.parse('$baseUrl/auth/two_factor.php'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({'action': enable ? 'request_enable' : 'request_disable'}),
+    );
+    await SessionGuard.considerResponse(response);
+    final decoded = _decodeJsonObjectSafe(response.body);
+    if (response.statusCode == 200 && decoded['status'] == 'success') {
+      return decoded;
+    }
+    throw Exception(
+      decoded['message']?.toString() ?? 'Could not send security code.',
+    );
+  }
+
+  static Future<Map<String, dynamic>> confirmTwoFactorChange({
+    required bool enable,
+    required String code,
+  }) async {
+    final token = await SessionStorage.getToken();
+    final response = await http.post(
+      Uri.parse('$baseUrl/auth/two_factor.php'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'action': enable ? 'confirm_enable' : 'confirm_disable',
+        'code': code.trim(),
+      }),
+    );
+    await SessionGuard.considerResponse(response);
+    final decoded = _decodeJsonObjectSafe(response.body);
+    if (response.statusCode == 200 && decoded['status'] == 'success') {
+      return decoded;
+    }
+    throw Exception(
+      decoded['message']?.toString() ?? 'Invalid or expired security code.',
+    );
+  }
+
+  static Future<Map<String, dynamic>> verifyTwoFactorLogin({
+    required String challengeToken,
+    required String code,
+  }) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/auth/two_factor.php'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'action': 'verify_login',
+        'challenge_token': challengeToken,
+        'code': code.trim(),
+      }),
+    );
+    final data = _decodeJsonObjectSafe(response.body);
+    if (response.statusCode == 200 && data['status'] == 'success') {
+      final prefs = await SharedPreferences.getInstance();
+      await SessionStorage.setToken(
+        (data['user']?['token'] ?? data['token'] ?? '').toString(),
+      );
+      await prefs.setString(
+        'role',
+        (data['user']?['role'] ?? data['role'] ?? '').toString().trim(),
+      );
+      final userId =
+          data['user']?['id']?.toString() ?? data['id']?.toString() ?? '';
+      if (userId.isNotEmpty) await prefs.setString('user_id', userId);
+      final userName =
+          data['user']?['name']?.toString() ?? data['name']?.toString() ?? '';
+      if (userName.isNotEmpty) await prefs.setString('user_name', userName);
+      final phone =
+          data['user']?['phone']?.toString() ?? data['phone']?.toString() ?? '';
+      if (phone.isNotEmpty) await prefs.setString('phone', phone);
+      return data;
+    }
+    throw Exception(
+      data['message']?.toString() ?? 'Invalid or expired security code.',
+    );
+  }
+
+  static Future<Map<String, dynamic>> resendTwoFactorLogin({
+    required String challengeToken,
+  }) async {
+    final response = await http.post(
+      Uri.parse('$baseUrl/auth/two_factor.php'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({
+        'action': 'resend_login',
+        'challenge_token': challengeToken,
+      }),
+    );
+    final decoded = _decodeJsonObjectSafe(response.body);
+    if (response.statusCode == 200 && decoded['status'] == 'success') {
+      return decoded;
+    }
+    throw Exception(
+      decoded['message']?.toString() ?? 'Could not resend security code.',
+    );
+  }
+
+  static Future<Map<String, dynamic>> requestPasswordChangeOtp({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final token = await SessionStorage.getToken();
+    final response = await http.post(
+      Uri.parse('$baseUrl/auth/two_factor.php'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'action': 'request_password_change',
+        'current_password': currentPassword,
+        'new_password': newPassword,
+      }),
+    );
+    await SessionGuard.considerResponse(response);
+    final decoded = _decodeJsonObjectSafe(response.body);
+    if (response.statusCode == 200 && decoded['status'] == 'success') {
+      return decoded;
+    }
+    throw Exception(
+      decoded['message']?.toString() ?? 'Could not send verification code.',
+    );
+  }
+
+  static Future<Map<String, dynamic>> confirmPasswordChange({
+    required String currentPassword,
+    required String newPassword,
+    required String code,
+  }) async {
+    final token = await SessionStorage.getToken();
+    final response = await http.post(
+      Uri.parse('$baseUrl/auth/two_factor.php'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'action': 'confirm_password_change',
+        'current_password': currentPassword,
+        'new_password': newPassword,
+        'code': code.trim(),
+      }),
+    );
+    await SessionGuard.considerResponse(response);
+    final decoded = _decodeJsonObjectSafe(response.body);
+    if (response.statusCode == 200 && decoded['status'] == 'success') {
+      return decoded;
+    }
+    throw Exception(
+      decoded['message']?.toString() ?? 'Could not update password.',
+    );
   }
 
   static Future<Map<String, dynamic>> forgotPassword(String email) async {
@@ -317,8 +507,7 @@ class ApiService {
   }
 
   static Future<Map<String, dynamic>> checkAgentStatus() async {
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final response = await http.post(
       Uri.parse('$baseUrl/agent_company/check_status_agent.php'),
       headers: {
@@ -327,6 +516,7 @@ class ApiService {
       },
       body: jsonEncode({}),
     );
+    await SessionGuard.considerResponse(response);
     if (response.statusCode == 200) {
       return jsonDecode(response.body) as Map<String, dynamic>;
     }
@@ -337,8 +527,7 @@ class ApiService {
     String action = 'get_status',
     Map<String, dynamic>? extra,
   }) async {
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final response = await http.post(
       Uri.parse('$baseUrl/agent_company/check_status_company.php'),
       headers: {
@@ -347,6 +536,7 @@ class ApiService {
       },
       body: jsonEncode({'action': action, ...?extra}),
     );
+    await SessionGuard.considerResponse(response);
     if (response.statusCode == 200) {
       return jsonDecode(response.body) as Map<String, dynamic>;
     }
@@ -370,32 +560,128 @@ class ApiService {
     );
   }
 
+  static const _tenantContactPaymentUrl =
+      'https://houseforrent.site/api/tenant_contact_payment.php';
+
+  /// Same Tenant Pro gate as House Hunt posting / listing contacts.
+  static Future<bool> hasTenantProAccess({required String userId}) async {
+    if (userId.trim().isEmpty) return false;
+    try {
+      final response = await http.post(
+        Uri.parse(_tenantContactPaymentUrl),
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: {'action': 'get_status', 'user_id': userId},
+      );
+      if (response.statusCode != 200) return false;
+      final data = jsonDecode(response.body);
+      if (data is Map && data['status'] == 'success') {
+        return data['has_paid'] == true || data['has_access'] == true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  /// Live Tenant Pro price from admin settings (`tenant_pro_price`).
+  /// Same source as the listing-details contact unlock checkout.
+  static Future<String> fetchTenantProPrice({String userId = '0'}) async {
+    final uid = userId.trim().isEmpty ? '0' : userId.trim();
+    try {
+      final statusRes = await http.post(
+        Uri.parse(_tenantContactPaymentUrl),
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: {'action': 'get_status', 'user_id': uid},
+      );
+      if (statusRes.statusCode == 200) {
+        final data = jsonDecode(statusRes.body);
+        if (data is Map) {
+          final raw = (data['price'] ?? data['amount'] ?? '').toString().trim();
+          final n = double.tryParse(raw);
+          if (n != null && n > 0) return n.toStringAsFixed(2);
+        }
+      }
+    } catch (_) {}
+
+    try {
+      final page = await http.get(
+        Uri.parse('$_tenantContactPaymentUrl?action=pay_page&user_id=$uid'),
+      );
+      if (page.statusCode == 200) {
+        final match = RegExp(r'ZMW\s+([\d.]+)').firstMatch(page.body);
+        final n = double.tryParse(match?.group(1) ?? '');
+        if (n != null && n > 0) return n.toStringAsFixed(2);
+      }
+    } catch (_) {}
+
+    return '5.00';
+  }
+
+  /// House Hunt encrypted chat.
+  /// Prefer `agent_company/request_chat.php` — some hosts return empty 200 for
+  /// `/house_hunt/` URLs (WAF). Alias still loads the same PHP on disk.
   static Future<Map<String, dynamic>> agentRequestChat({
     required String action,
     Map<String, dynamic>? extra,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
-    final response = await http.post(
-      Uri.parse('$baseUrl/agent_company/request_chat.php'),
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer $token',
-      },
-      body: jsonEncode({'action': action, ...?extra}),
-    );
-    Map<String, dynamic> decoded = {};
-    try {
-      final body = jsonDecode(response.body);
-      if (body is Map<String, dynamic>) {
-        decoded = body;
+    final token = await SessionStorage.getToken();
+    final payload = jsonEncode({'action': action, ...?extra});
+    final headers = {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer $token',
+    };
+
+    Future<http.Response> post(String path) {
+      return http.post(
+        Uri.parse('$baseUrl/$path'),
+        headers: headers,
+        body: payload,
+      );
+    }
+
+    Map<String, dynamic> decodeBody(String raw) {
+      try {
+        final body = jsonDecode(raw);
+        if (body is Map<String, dynamic>) return body;
+      } catch (_) {}
+      return {};
+    }
+
+    // Working production path first; house_hunt path as secondary.
+    var response = await post('agent_company/request_chat.php');
+    var decoded = decodeBody(response.body);
+    final emptyOrNonJson = response.body.trim().isEmpty || decoded.isEmpty;
+    if (emptyOrNonJson &&
+        (response.statusCode == 200 ||
+            response.statusCode == 404 ||
+            response.statusCode == 403)) {
+      final fallback = await post('house_hunt/request_chat.php');
+      final fbDecoded = decodeBody(fallback.body);
+      if (fbDecoded.isNotEmpty || fallback.body.trim().isNotEmpty) {
+        response = fallback;
+        decoded = fbDecoded;
       }
-    } catch (_) {}
+    }
+
+    // 402 = Tenant Pro required for seeker chat (same paywall as House Hunt).
+    if (response.statusCode == 402 ||
+        decoded['code']?.toString() == 'TENANT_PAYMENT_REQUIRED') {
+      return decoded.isNotEmpty
+          ? decoded
+          : {
+              'status': 'error',
+              'code': 'TENANT_PAYMENT_REQUIRED',
+              'message': 'Subscribe to Tenant Pro to use House Hunt chat.',
+            };
+    }
 
     if (response.statusCode >= 200 && response.statusCode < 300) {
       return decoded.isNotEmpty
           ? decoded
-          : {'status': 'error', 'message': 'Invalid server response'};
+          : {
+              'status': 'error',
+              'message':
+                  'Chat server returned an empty response. Please try again.',
+            };
     }
 
     final msg = decoded['message']?.toString() ??
@@ -435,6 +721,10 @@ class ApiService {
 
     final response = await http.get(
       Uri.parse('$baseUrl/properties/index.php$queryString'),
+      headers: AppRequestSigner.headers(
+        method: 'GET',
+        path: '/php_backend/api/properties/index.php',
+      ),
     );
 
     if (response.statusCode == 200) {
@@ -549,8 +839,16 @@ class ApiService {
   }
 
   static Future<Map<String, dynamic>> fetchPropertyDetails(String id) async {
+    final token = (await SessionStorage.getToken()).trim();
     final response = await http.get(
       Uri.parse('$baseUrl/properties/index.php?id=$id'),
+      headers: {
+        ...AppRequestSigner.headers(
+          method: 'GET',
+          path: '/php_backend/api/properties/index.php',
+        ),
+        if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+      },
     );
     if (response.statusCode == 200) {
       final decoded = jsonDecode(response.body);
@@ -610,7 +908,7 @@ class ApiService {
     String budget,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final response = await http.post(
       Uri.parse('$baseUrl/public/tenant_requests.php'),
@@ -661,10 +959,21 @@ class ApiService {
 
   static Future<Map<String, dynamic>> addRequestComment(
     String requestId,
-    String comment,
-  ) async {
+    String comment, {
+    String? parentId,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
+
+    final body = <String, dynamic>{
+      'action': 'add_comment',
+      'request_id': requestId,
+      'comment': comment,
+    };
+    final parent = (parentId ?? '').trim();
+    if (parent.isNotEmpty && parent != '0') {
+      body['parent_id'] = int.tryParse(parent) ?? parent;
+    }
 
     final response = await http.post(
       Uri.parse('$baseUrl/public/tenant_requests.php'),
@@ -672,17 +981,13 @@ class ApiService {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $token',
       },
-      body: jsonEncode({
-        'action': 'add_comment',
-        'request_id': requestId,
-        'comment': comment,
-      }),
+      body: jsonEncode(body),
     );
 
     if (response.statusCode == 200) {
       final decoded = jsonDecode(response.body);
       if (decoded['status'] == 'success') {
-        return decoded['data'] ?? {};
+        return Map<String, dynamic>.from(decoded['data'] as Map? ?? {});
       } else {
         throw Exception(decoded['message'] ?? 'Failed to add comment');
       }
@@ -691,10 +996,151 @@ class ApiService {
     }
   }
 
+  static Future<Map<String, dynamic>> editRequestComment(
+    String commentId,
+    String comment,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = await SessionStorage.getToken();
+
+    final response = await http.post(
+      Uri.parse('$baseUrl/public/tenant_requests.php'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'action': 'edit_comment',
+        'comment_id': int.tryParse(commentId) ?? commentId,
+        'comment': comment,
+      }),
+    );
+
+    if (response.statusCode == 200) {
+      final decoded = jsonDecode(response.body);
+      if (decoded['status'] == 'success') {
+        return Map<String, dynamic>.from(decoded['data'] as Map? ?? {});
+      }
+      throw Exception(decoded['message'] ?? 'Failed to edit comment');
+    }
+    throw Exception('Server error: ${response.statusCode}');
+  }
+
+  static Future<void> deleteRequestComment(String commentId) async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = await SessionStorage.getToken();
+
+    final response = await http.post(
+      Uri.parse('$baseUrl/public/tenant_requests.php'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'action': 'delete_comment',
+        'comment_id': int.tryParse(commentId) ?? commentId,
+      }),
+    );
+
+    if (response.statusCode == 200) {
+      final decoded = jsonDecode(response.body);
+      if (decoded['status'] == 'success') return;
+      throw Exception(decoded['message'] ?? 'Failed to delete comment');
+    }
+    throw Exception('Server error: ${response.statusCode}');
+  }
+
+  static Future<List<dynamic>> fetchNotificationComments(
+    String notificationId,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = await SessionStorage.getToken();
+    final userId = prefs.getString('user_id') ?? '';
+
+    final response = await http.post(
+      Uri.parse('$baseUrl/notifications/notifications.php'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'action': 'get_comments',
+        'notification_id': int.tryParse(notificationId) ?? notificationId,
+        'user_id': int.tryParse(userId) ?? userId,
+      }),
+    );
+
+    if (response.statusCode == 200) {
+      final decoded = jsonDecode(response.body);
+      if (decoded['status'] == 'success') {
+        return (decoded['data'] as List?) ?? [];
+      }
+      throw Exception(decoded['message'] ?? 'Failed to fetch comments');
+    }
+    throw Exception('Server error: ${response.statusCode}');
+  }
+
+  static Future<Map<String, dynamic>> addNotificationComment({
+    required String notificationId,
+    required String comment,
+    String? parentId,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final token = await SessionStorage.getToken();
+    String userId = prefs.getString('user_id') ?? '';
+    if (userId.isEmpty) {
+      try {
+        final profile = await getProfile();
+        userId =
+            profile['id']?.toString() ??
+            profile['user']?['id']?.toString() ??
+            '';
+      } catch (_) {}
+    }
+
+    final body = <String, dynamic>{
+      'action': 'add_comment',
+      'notification_id': int.tryParse(notificationId) ?? notificationId,
+      'comment': comment,
+      'user_id': int.tryParse(userId) ?? userId,
+    };
+    final parent = (parentId ?? '').trim();
+    if (parent.isNotEmpty && parent != '0') {
+      body['parent_id'] = int.tryParse(parent) ?? parent;
+    }
+
+    final response = await http.post(
+      Uri.parse('$baseUrl/notifications/notifications.php'),
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $token',
+      },
+      body: jsonEncode(body),
+    );
+
+    if (response.statusCode == 200) {
+      final decoded = jsonDecode(response.body);
+      if (decoded['status'] == 'success') {
+        final data = decoded['data'];
+        if (data is Map) {
+          return Map<String, dynamic>.from(data);
+        }
+        return {
+          'notification_id': notificationId,
+          'comment': comment,
+          'parent_id': parentId,
+          'user_id': userId,
+        };
+      }
+      throw Exception(decoded['message'] ?? 'Failed to post comment');
+    }
+    throw Exception('Server error: ${response.statusCode}');
+  }
+
   // Tenant favorites
   static Future<Map<String, dynamic>> toggleFavorite(String propertyId) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     // We explicitly get the profile to guarantee we send the user_id since the token might not be passing it correctly.
     final profile = await getProfile();
@@ -718,7 +1164,7 @@ class ApiService {
 
   static Future<bool> checkFavorite(String propertyId) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     try {
       final profile = await getProfile();
@@ -745,7 +1191,7 @@ class ApiService {
 
   static Future<List<dynamic>> fetchMyRentals() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final response = await http.get(
       Uri.parse('$baseUrl/rentals/my_rentals.php'),
@@ -754,6 +1200,7 @@ class ApiService {
         'Authorization': 'Bearer $token',
       },
     );
+    await SessionGuard.considerResponse(response);
     if (response.statusCode == 200) {
       return jsonDecode(response.body);
     } else {
@@ -763,7 +1210,7 @@ class ApiService {
 
   static Future<List<dynamic>> fetchFavorites() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final profile = await getProfile();
     final userId = profile['id']?.toString() ?? '';
@@ -834,7 +1281,7 @@ class ApiService {
     Map<String, dynamic> inquiryData,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     // Add user_id if logged in, otherwise let it be null
     try {
@@ -869,7 +1316,7 @@ class ApiService {
     String? propertyId,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final query = <String, String>{
       'dealer_id': dealerId,
@@ -904,7 +1351,7 @@ class ApiService {
     String review = '',
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final response = await http.post(
       Uri.parse('$baseUrl/public/landlord_ratings.php'),
@@ -931,7 +1378,7 @@ class ApiService {
 
   static Future<dynamic> fetchPaymentHistory() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final role = prefs.getString('role') ?? 'tenant';
 
     if (role == 'dealer') {
@@ -1043,8 +1490,7 @@ class ApiService {
   }
 
   static Future<Map<String, dynamic>> getProfile() async {
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final response = await http.get(
       Uri.parse('$baseUrl/auth/me.php'),
@@ -1053,6 +1499,7 @@ class ApiService {
         'Authorization': 'Bearer $token',
       },
     );
+    await SessionGuard.considerResponse(response);
     if (response.statusCode == 200) {
       return jsonDecode(response.body);
     } else {
@@ -1065,7 +1512,7 @@ class ApiService {
     String phone,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final response = await http.put(
       Uri.parse('$baseUrl/auth/me.php'),
@@ -1084,7 +1531,7 @@ class ApiService {
 
   static Future<Map<String, dynamic>> fetchDealerProperties() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final response = await http.get(
       Uri.parse('$baseUrl/dealer/properties/index.php'),
@@ -1209,7 +1656,7 @@ class ApiService {
     String status,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final response = await http.post(
       Uri.parse('$baseUrl/dealer/properties/update_status.php'),
@@ -1232,7 +1679,7 @@ class ApiService {
     Map<String, dynamic> data,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     // Add action explicitly
     data['action'] = 'create_property';
@@ -1260,7 +1707,7 @@ class ApiService {
     Map<String, dynamic> data,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final payload = Map<String, dynamic>.from(data);
     payload['action'] = 'update_property';
@@ -1304,7 +1751,7 @@ class ApiService {
 
   static Future<Map<String, dynamic>> deleteProperty(String propertyId) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final uri = Uri.parse('$baseUrl/dealer/properties/add_property.php');
     final response = await http.post(
@@ -1387,7 +1834,7 @@ class ApiService {
     for (var attempt = 1; attempt <= 2; attempt++) {
       try {
         final prefs = await SharedPreferences.getInstance();
-        final token = prefs.getString('token') ?? '';
+        final token = await SessionStorage.getToken();
 
         final request = http.MultipartRequest(
           'POST',
@@ -1432,7 +1879,7 @@ class ApiService {
     // Keep replace for callers that need it; prefer chunked uploadPropertyImages
     // for add/edit so concurrent users don't blow POST limits.
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     var request = http.MultipartRequest(
       'POST',
@@ -1465,7 +1912,7 @@ class ApiService {
     required String imageId,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final uri = Uri.parse('$baseUrl/dealer/properties/add_property.php');
 
     final response = await http.post(
@@ -1511,7 +1958,7 @@ class ApiService {
     dynamic paymentId,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final profile = await getProfile();
     final dealerId = profile['id']?.toString() ?? '';
@@ -1539,7 +1986,7 @@ class ApiService {
 
   static Future<Map<String, dynamic>> fetchDealerTenantsAndActivity() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final profile = await getProfile();
     final dealerId = profile['id']?.toString() ?? '';
@@ -1568,7 +2015,7 @@ class ApiService {
     String status = 'all',
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final uri = Uri.parse(
       '$baseUrl/dealer/tenants/dealer_tenant_rent_payments.php',
     ).replace(queryParameters: {'status': status});
@@ -1593,7 +2040,7 @@ class ApiService {
     String roomNumber = '',
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final response = await http.post(
       Uri.parse('$baseUrl/dealer/tenants/dealer_tenant_rent_payments.php'),
       headers: {
@@ -1621,7 +2068,7 @@ class ApiService {
 
   static Future<List<Map<String, dynamic>>> fetchRentalLeases() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final response = await http.get(
       Uri.parse('$baseUrl/leases/rental_leases.php?action=list'),
       headers: {
@@ -1645,7 +2092,7 @@ class ApiService {
 
   static Future<Map<String, dynamic>> fetchRentalLease(String leaseId) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final response = await http.get(
       Uri.parse(
         '$baseUrl/leases/rental_leases.php?action=get&lease_id=$leaseId',
@@ -1664,12 +2111,13 @@ class ApiService {
   }
 
   static Future<Map<String, dynamic>> createRentalLease({
-    required String rentalId,
+    String rentalId = '',
+    String tenantEmail = '',
     double depositAmount = 0,
     bool send = true,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final response = await http.post(
       Uri.parse('$baseUrl/leases/rental_leases.php'),
       headers: {
@@ -1678,7 +2126,9 @@ class ApiService {
       },
       body: jsonEncode({
         'action': 'create',
-        'rental_id': int.tryParse(rentalId) ?? rentalId,
+        if (rentalId.trim().isNotEmpty)
+          'rental_id': int.tryParse(rentalId.trim()) ?? rentalId.trim(),
+        if (tenantEmail.trim().isNotEmpty) 'tenant_email': tenantEmail.trim(),
         'deposit_amount': depositAmount,
         'send': send,
       }),
@@ -1697,7 +2147,7 @@ class ApiService {
     required String signatureData,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final response = await http.post(
       Uri.parse('$baseUrl/leases/rental_leases.php'),
       headers: {
@@ -1726,7 +2176,7 @@ class ApiService {
     String dealerNotes = '',
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final response = await http.post(
       Uri.parse('$baseUrl/dealer/tenants/dealer_tenant_rent_payments.php'),
       headers: {
@@ -1752,7 +2202,7 @@ class ApiService {
     String tenantId,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final uri = Uri.parse(
       '$baseUrl/dealer/tenants/ratings.php',
@@ -1776,7 +2226,7 @@ class ApiService {
 
   static Future<List<Map<String, dynamic>>> fetchDealerTenantRatings() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final response = await http.get(
       Uri.parse('$baseUrl/dealer/tenants/ratings.php'),
@@ -1811,7 +2261,7 @@ class ApiService {
     String review = '',
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final payload = <String, dynamic>{
       'tenant_id': tenantId,
@@ -1843,7 +2293,7 @@ class ApiService {
     Map<String, dynamic> data,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final profile = await getProfile();
     data['dealer_id'] = profile['id']?.toString() ?? '';
@@ -1871,7 +2321,7 @@ class ApiService {
 
   static Future<List<dynamic>> fetchDealerLeads() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final response = await http.get(
       Uri.parse('$baseUrl/dealer/leads/index.php'),
@@ -1888,8 +2338,7 @@ class ApiService {
   }
 
   static Future<Map<String, dynamic>> checkDealerStatus(String userId) async {
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final response = await http.post(
       Uri.parse('$baseUrl/dealer/check_status.php'),
@@ -1900,14 +2349,15 @@ class ApiService {
       body: jsonEncode({'user_id': userId}),
     );
 
+    await SessionGuard.considerResponse(response);
     if (response.statusCode == 200) {
       try {
         return jsonDecode(response.body);
       } catch (e) {
-        throw Exception('Failed to parse dealer status: ${response.body}');
+        throw Exception('Network error. Please try again.');
       }
     } else {
-      throw Exception('Failed to check dealer status: ${response.statusCode}');
+      throw Exception('Network error. Please try again.');
     }
   }
 
@@ -1916,7 +2366,7 @@ class ApiService {
     String? userId,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     String resolvedUserId = (userId ?? '').trim();
     if (resolvedUserId.isEmpty) {
@@ -1950,6 +2400,10 @@ class ApiService {
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           if (token.isNotEmpty) 'Authorization': 'Bearer $token',
+          ...AppRequestSigner.headers(
+            method: 'POST',
+            path: '/api/referral.php',
+          ),
         },
         body: {'action': normalizedAction, 'user_id': resolvedUserId},
       );
@@ -1961,16 +2415,16 @@ class ApiService {
           decoded['message'] ?? 'Failed to load referral dashboard',
         );
       } else {
-        throw Exception('Server error: ${response.statusCode}');
+        throw Exception('Network error. Please try again.');
       }
     } catch (e) {
-      throw Exception('Failed to connect to referral API: $e');
+      throw Exception('Network error. Please check your connection and try again.');
     }
   }
 
   static Future<Map<String, dynamic>> fetchDealerSubscription() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final response = await http.get(
       Uri.parse('$baseUrl/dealer/subscriptions/index.php'),
@@ -1992,7 +2446,7 @@ class ApiService {
     String operator,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final response = await http.post(
       Uri.parse('$baseUrl/dealer/payments/lenco_payment.php'),
@@ -2018,7 +2472,7 @@ class ApiService {
     String reference,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     final response = await http.post(
       Uri.parse('$baseUrl/dealer/payments/lenco_payment.php'),
@@ -2074,7 +2528,7 @@ class ApiService {
   // Tenant Management (Tenant Side)
   static Future<Map<String, dynamic>> fetchTenantDashboardData() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     // First get the user profile to get the tenant_id
     final profile = await getProfile();
@@ -2109,7 +2563,7 @@ class ApiService {
     String? imagePath,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
 
     // First get the user profile to get the tenant_id
     final profile = await getProfile();
@@ -2151,7 +2605,7 @@ class ApiService {
     Map<String, dynamic>? values,
   ]) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final response = await http.post(
       Uri.parse('https://houseforrent.site/api/rent_savings.php'),
       headers: {
@@ -2193,9 +2647,47 @@ class ApiService {
 
   static Future<Map<String, dynamic>> depositRentSavings({
     required double amount,
-    required int lockDays,
-  }) =>
-      _rentSavingsRequest('deposit', {'amount': amount, 'lock_days': lockDays});
+    int? lockDays,
+  }) => _rentSavingsRequest('deposit', {
+    'amount': amount,
+    if (lockDays != null && lockDays >= 1) 'lock_days': lockDays,
+  });
+
+  static Future<Map<String, dynamic>> depositRentSavingsMobileMoney({
+    required double amount,
+    required String phone,
+    required String operator,
+  }) => _rentSavingsRequest('deposit_mobile_money', {
+    'amount': amount,
+    'phone': phone.trim(),
+    'operator': operator.trim().toLowerCase(),
+  });
+
+  static Future<Map<String, dynamic>> verifyRentSavingsDeposit({
+    required String reference,
+  }) => _rentSavingsRequest('verify_deposit', {
+    'reference': reference.trim(),
+  });
+
+  static Future<Map<String, dynamic>> verifyRentSavingsMobileAccount({
+    required String phone,
+    required String operator,
+  }) => _rentSavingsRequest('verify_mobile_account', {
+    'phone': phone.trim(),
+    'operator': operator.trim().toLowerCase(),
+  });
+
+  static Future<Map<String, dynamic>> saveRentSavingsLandlordPayout({
+    required String landlordName,
+    required String landlordPhone,
+    required String landlordOperator,
+    required bool autoPayout,
+  }) => _rentSavingsRequest('save_landlord_payout', {
+    'landlord_name': landlordName.trim(),
+    'landlord_phone': landlordPhone.trim(),
+    'landlord_operator': landlordOperator.trim().toLowerCase(),
+    'auto_payout': autoPayout ? 1 : 0,
+  });
 
   /// Step 1: email a 6-digit code to the tenant's registered email.
   static Future<Map<String, dynamic>> requestRentSavingsWithdrawOtp({
@@ -2217,7 +2709,7 @@ class ApiService {
     String? otpCode,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final response = await http.post(
       Uri.parse('https://houseforrent.site/api/rent_savings.php'),
       headers: {
@@ -2302,7 +2794,13 @@ class ApiService {
       try {
         final response = await http.post(
           Uri.parse(url),
-          headers: {'Content-Type': 'application/json'},
+          headers: {
+            'Content-Type': 'application/json',
+            ...AppRequestSigner.headers(
+              method: 'POST',
+              path: '/php_backend/api/maps.php',
+            ),
+          },
           body: jsonEncode(body),
         );
         if (response.statusCode != 200) continue;
@@ -2493,7 +2991,7 @@ class ApiService {
     if (normalizedToken.isEmpty) return;
 
     final prefs = await SharedPreferences.getInstance();
-    final authToken = prefs.getString('token') ?? '';
+    final authToken = await SessionStorage.getToken();
     final userId = int.tryParse(prefs.getString('user_id') ?? '') ?? 0;
     final role = (prefs.getString('role') ?? 'user').trim();
     if (authToken.isEmpty || userId <= 0) return;
@@ -2525,7 +3023,7 @@ class ApiService {
     if (normalizedToken.isEmpty) return;
 
     final prefs = await SharedPreferences.getInstance();
-    final authToken = prefs.getString('token') ?? '';
+    final authToken = await SessionStorage.getToken();
     final userId = int.tryParse(prefs.getString('user_id') ?? '') ?? 0;
     final role = (prefs.getString('role') ?? 'user').trim();
     if (authToken.isEmpty || userId <= 0) return;
@@ -2552,7 +3050,7 @@ class ApiService {
 
   static Future<List<dynamic>> fetchNotifications() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final role = (prefs.getString('role') ?? 'user').trim().isEmpty
         ? 'user'
         : (prefs.getString('role') ?? 'user').trim();
@@ -2699,7 +3197,7 @@ class ApiService {
 
   static Future<void> markNotificationRead(String notificationId) async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final role = (prefs.getString('role') ?? 'user').trim().isEmpty
         ? 'user'
         : (prefs.getString('role') ?? 'user').trim();
@@ -2753,7 +3251,7 @@ class ApiService {
 
   static Future<void> markAllNotificationsRead() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     final role = (prefs.getString('role') ?? 'user').trim().isEmpty
         ? 'user'
         : (prefs.getString('role') ?? 'user').trim();

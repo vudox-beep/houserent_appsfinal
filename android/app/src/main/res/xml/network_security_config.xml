@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Bank-Grade Android Network Security Configuration (HouseRent Africa)
+  - Disallows all cleartext HTTP traffic (TLS 1.2/1.3 HTTPS required).
+  - Trusts system root CAs only (blocks user-installed MITM proxy certificates).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">houseforrent.site</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>

@@ -34,13 +34,17 @@ if (!class_exists('LencoAPI')) {
             $headers = [ 
                 'Authorization: ' . $this->getAuthorizationHeader(), 
                 'Content-Type: application/json', 
-                'Accept: application/json' 
+                'Accept: application/json',
+                'User-Agent: HouseRentAfrica-Backend/1.0'
             ]; 
 
             curl_setopt($ch, CURLOPT_URL, $url); 
             curl_setopt($ch, CURLOPT_RETURNTRANSFER, true); 
             curl_setopt($ch, CURLOPT_HTTPHEADER, $headers); 
-            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false); // For dev/localhost 
+            curl_setopt($ch, CURLOPT_USERAGENT, 'HouseRentAfrica-Backend/1.0');
+            curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
 
             if ($method === 'POST') { 
                 curl_setopt($ch, CURLOPT_POST, 1); 
@@ -82,39 +86,34 @@ if (!class_exists('LencoAPI')) {
                 'cd' => '243' 
             ]; 
 
-            $countryCode = $codes[strtolower($countryIso)] ?? '260'; 
+            $countryCode = $codes[strtolower($countryIso)] ?? '260';
 
-            // If number starts with country code, strip it 
-            if (strpos($digits, $countryCode) === 0) { 
-                $digits = substr($digits, strlen($countryCode)); 
-            } 
+            // Strip country code if present, then return local 0-prefixed format (e.g. 0977123456)
+            if (strpos($digits, $countryCode) === 0 && strlen($digits) > strlen($countryCode)) {
+                $digits = substr($digits, strlen($countryCode));
+            }
+            $digits = ltrim($digits, '0');
+            if ($digits !== '') {
+                $digits = '0' . $digits;
+            }
 
-            // Strip leading zero 
-            if (strpos($digits, '0') === 0) { 
-                $digits = ltrim($digits, '0'); 
-            } 
+            return $digits;
+        }
 
-            return $digits; 
-        } 
+        public function initiateMobileMoney($amount, $currency, $phone, $operator, $country = 'zm') {
+            $normalizedPhone = $this->normalizePhone($phone, $country);
 
-        public function initiateMobileMoney($amount, $currency, $phone, $operator, $country = 'zm') { 
-            $normalizedPhone = $this->normalizePhone($phone, $country); 
-            
-            // Correct payload structure for Lenco Mobile Money 
-            $payload = [ 
-                'amount' => number_format((float) $amount, 2, '.', ''), 
-                'currency' => $currency, 
-                'reference' => 'SUB-' . uniqid() . '-' . time(), 
-                'type' => 'mobile-money', 
-                'mobileMoneyDetails' => [ 
-                    'country' => strtoupper($country), // ZM or MW 
-                    'phone' => $normalizedPhone, 
-                    'operator' => strtolower($operator), 
-                ], 
-                'bearer' => 'customer', 
-            ]; 
+            // Lenco API v2 POST /collections/mobile-money uses flat top-level fields
+            $payload = [
+                'amount' => round((float) $amount, 2),
+                'reference' => 'SUB-' . uniqid() . '-' . time(),
+                'phone' => $normalizedPhone,
+                'operator' => strtolower(trim((string) $operator)),
+                'country' => strtolower(trim((string) $country)),
+                'bearer' => 'customer',
+            ];
 
-            $response = $this->request('POST', '/collections/mobile-money', $payload); 
+            $response = $this->request('POST', '/collections/mobile-money', $payload);
             
             // If response doesn't have reference but was successful, add our generated reference for tracking 
             if (isset($response['status']) && $response['status'] === true && !isset($response['data']['reference'])) { 
@@ -152,6 +151,15 @@ try {
     exit;
 }
 
+// Monthly Tenant Pro expiry (expires_at) — shared helper.
+$tenantProHelper = __DIR__ . '/includes/hr_tenant_pro.php';
+if (is_file($tenantProHelper)) {
+    require_once $tenantProHelper;
+    if (function_exists('hr_tenant_pro_ensure_schema')) {
+        hr_tenant_pro_ensure_schema($conn);
+    }
+}
+
 /**
  * Tenant Pro helpers — keep existing actions/response shapes.
  * Backstop: reconcile pending Lenco payments + block double pay when already active.
@@ -165,10 +173,19 @@ function tcp_is_success_status($status) {
 }
 
 function tcp_user_has_premium(PDO $conn, $userId) {
+    // Enforce monthly expiry via expires_at (not status=active alone).
+    if (function_exists('hr_tenant_pro_has_access')) {
+        return hr_tenant_pro_has_access($conn, (int) $userId);
+    }
     $stmt = $conn->prepare(
-        "SELECT id FROM premium_contacts WHERE user_id = ? AND status = 'active' LIMIT 1"
+        "SELECT id FROM premium_contacts
+         WHERE user_id = ?
+           AND status = 'active'
+           AND expires_at IS NOT NULL
+           AND expires_at > NOW()
+         LIMIT 1"
     );
-    $stmt->execute([$userId]);
+    $stmt->execute([(int) $userId]);
     return (bool) $stmt->fetch();
 }
 
@@ -217,13 +234,28 @@ function tcp_activate_premium(PDO $conn, $userId, $reference, array $resData) {
     );
     $stmt->execute([$lenco_reference, $reference]);
 
+    // Activate / renew with expires_at = +1 month (stacks if still active).
+    if (function_exists('hr_tenant_pro_activate')) {
+        hr_tenant_pro_activate($conn, (int) $userId, (string) $reference, (float) $amount, [
+            'lenco_reference' => $lenco_reference,
+            'payment_type' => $payment_type,
+            'operator' => $operator,
+            'phone_number' => $phone_number,
+            'account_name' => $account_name,
+            'operator_transaction_id' => $operator_transaction_id,
+        ]);
+        return;
+    }
+
+    // Fallback if helper missing: still set expires_at so access is not forever.
+    $expiresAt = date('Y-m-d H:i:s', strtotime('+1 month'));
     $checkPremium = $conn->prepare('SELECT id FROM premium_contacts WHERE user_id = ? LIMIT 1');
-    $checkPremium->execute([$userId]);
+    $checkPremium->execute([(int) $userId]);
     if (!$checkPremium->fetch()) {
         $stmtPremium = $conn->prepare(
             "INSERT INTO premium_contacts
-                (user_id, transaction_reference, amount_paid, lenco_reference, payment_type, operator, phone_number, account_name, operator_transaction_id, status)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')"
+                (user_id, transaction_reference, amount_paid, lenco_reference, payment_type, operator, phone_number, account_name, operator_transaction_id, status, expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)"
         );
         $stmtPremium->execute([
             $userId,
@@ -235,6 +267,7 @@ function tcp_activate_premium(PDO $conn, $userId, $reference, array $resData) {
             $phone_number,
             $account_name,
             $operator_transaction_id,
+            $expiresAt,
         ]);
     } else {
         $stmtPremium = $conn->prepare(
@@ -247,7 +280,8 @@ function tcp_activate_premium(PDO $conn, $userId, $reference, array $resData) {
                  operator = ?,
                  phone_number = ?,
                  account_name = ?,
-                 operator_transaction_id = ?
+                 operator_transaction_id = ?,
+                 expires_at = ?
              WHERE user_id = ?"
         );
         $stmtPremium->execute([
@@ -259,6 +293,7 @@ function tcp_activate_premium(PDO $conn, $userId, $reference, array $resData) {
             $phone_number,
             $account_name,
             $operator_transaction_id,
+            $expiresAt,
             $userId,
         ]);
     }
@@ -397,25 +432,39 @@ if ($action === 'get_status') {
     header('Content-Type: application/json');
     // Backstop: if client paid but verify never saved, catch it here.
     $has_paid = tcp_reconcile_pending($conn, $user_id);
-
-    echo json_encode([
+    $payload = [
         'status' => 'success',
-        'has_paid' => $has_paid
-    ]);
+        'has_paid' => (bool) $has_paid,
+    ];
+    // Include expires_at / days_remaining when monthly helper is available.
+    if (function_exists('hr_tenant_pro_status_payload')) {
+        $payload = array_merge($payload, hr_tenant_pro_status_payload($conn, (int) $user_id));
+        $payload['status'] = 'success';
+        // Prefer reconcile result if it just unlocked.
+        if ($has_paid) {
+            $payload['has_paid'] = true;
+            $payload['already_paid'] = true;
+        }
+    }
+
+    echo json_encode($payload);
     exit;
 }
 
 if ($action === 'initiate') {
     header('Content-Type: application/json');
 
-    // Prevent paying twice when Tenant Pro is already active.
+    // Prevent paying twice when Tenant Pro is already active (and not expired).
     if (tcp_user_has_premium($conn, $user_id) || tcp_reconcile_pending($conn, $user_id)) {
-        echo json_encode([
+        $extra = function_exists('hr_tenant_pro_status_payload')
+            ? hr_tenant_pro_status_payload($conn, (int) $user_id)
+            : [];
+        echo json_encode(array_merge([
             'status' => 'success',
-            'message' => 'Premium access is already active on this account.',
+            'message' => 'Your Tenant Pro subscription is already active for this month.',
             'has_paid' => true,
             'already_paid' => true,
-        ]);
+        ], $extra));
         exit;
     }
 
@@ -462,7 +511,15 @@ if ($action === 'initiate') {
         exit;
     }
     
-    $amount = 5.00;
+    $amount = 20.00;
+    try {
+        $priceStmt = $conn->query("SELECT setting_value FROM settings WHERE setting_key = 'tenant_pro_price'");
+        $dbPrice = (float) ($priceStmt ? $priceStmt->fetchColumn() : 0);
+        if ($dbPrice > 0) {
+            $amount = $dbPrice;
+        }
+    } catch (Exception $e) {
+    }
     $currency = 'ZMW';
     $lenco = new LencoAPI();
     
@@ -479,17 +536,16 @@ if ($action === 'initiate') {
                 'status' => 'success',
                 'message' => 'Payment initiated. Check your phone for the prompt.',
                 'reference' => $reference,
+                'amount' => $amount,
             ]);
         } catch (Exception $e) {
             echo json_encode(['status' => 'error', 'message' => 'Database error']);
         }
     } else {
-        $lencoError = $response['message'] ?? 'Lenco API failed to initiate payment';
-        // Add detailed response for debugging
+        $lencoError = $response['message'] ?? 'Could not initiate mobile money payment. Please try again.';
         echo json_encode([
             'status' => 'error',
             'message' => $lencoError,
-            'lenco_response' => $response
         ]);
     }
     exit;
@@ -550,14 +606,16 @@ if ($action === 'verify') {
         'status' => $settled['status'] ?? 'error',
         'message' => $settled['message'] ?? 'Verification failed',
         'has_paid' => !empty($settled['has_paid']),
-        'debug' => $result,
     ]);
     exit;
 }
 
 if ($action === 'history') {
     header('Content-Type: application/json');
-    $stmt = $conn->prepare("SELECT id, amount_paid, payment_type, operator, status, created_at FROM premium_contacts WHERE user_id = ? ORDER BY created_at DESC");
+    $stmt = $conn->prepare(
+        "SELECT id, amount_paid, payment_type, operator, status, expires_at, created_at
+         FROM premium_contacts WHERE user_id = ? ORDER BY created_at DESC"
+    );
     $stmt->execute([$user_id]);
     $history = $stmt->fetchAll();
     

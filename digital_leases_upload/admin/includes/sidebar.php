@@ -70,16 +70,6 @@
                 <i class="bi bi-gear-fill"></i> Settings
             </a>
         </li>
-        <li class="sidebar-item">
-            <a href="run_safe_indexes.php" class="sidebar-link <?php echo basename($_SERVER['PHP_SELF']) == 'run_safe_indexes.php' ? 'active' : ''; ?>">
-                <i class="bi bi-database-gear"></i> DB Indexes
-            </a>
-        </li>
-        <li class="sidebar-item">
-            <a href="run_digital_leases.php" class="sidebar-link <?php echo basename($_SERVER['PHP_SELF']) == 'run_digital_leases.php' ? 'active' : ''; ?>">
-                <i class="bi bi-database-add"></i> Lease DB Setup
-            </a>
-        </li>
         <li class="sidebar-item mt-4">
             <a href="../logout.php" class="sidebar-link text-danger">
                 <i class="bi bi-box-arrow-right"></i> Logout

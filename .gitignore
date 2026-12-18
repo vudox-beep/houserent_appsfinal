@@ -46,3 +46,11 @@ app.*.map.json
 # Firebase Admin credentials are server secrets and must never be committed.
 *firebase-service-account*.json
 php_backend/config/firebase-credentials*.json
+
+# Server secrets & live config files (never commit to Git)
+.env
+backend/.env
+api/moving-laravel/.env
+house/config/config.php
+house/config/jwt.php
+php_backend/config/config.php

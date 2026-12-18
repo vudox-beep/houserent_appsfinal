@@ -1,0 +1,8 @@
+<?php
+/**
+ * Copy to jwt.php on the live server and set a unique 40+ character secret.
+ * Used by login (php_backend/api/auth.php) and Save Rent (api/rent_savings.php).
+ */
+if (! defined('JWT_SECRET')) {
+    define('JWT_SECRET', 'change-me-to-a-long-random-secret-at-least-40-chars');
+}

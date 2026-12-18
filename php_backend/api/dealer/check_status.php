@@ -1,52 +1,73 @@
-<?php 
+<?php
+require_once __DIR__ . '/../includes/hr_cors.php';
+if (function_exists('hr_apply_cors')) { hr_apply_cors(); }
 header('Content-Type: application/json'); 
-header('Access-Control-Allow-Origin: *'); 
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS'); 
 header('Access-Control-Allow-Headers: Content-Type, Authorization'); 
+header('X-Content-Type-Options: nosniff'); 
  
-// FIXED PATHS: These are relative to php_backend/api/dealer/check_status.php 
- require_once '../db.php'; 
- require_once '../auth.php';
+// FIXED PATHS: These are relative to php_backend/api/dealer/check_status.php
+// api/db.php creates $conn (PDO). Do not call new Database() — that class is not in this file.
+require_once '../db.php';
+require_once '../auth.php';
+$apiCache = __DIR__ . '/../includes/api_cache.php';
+if (is_file($apiCache)) {
+    require_once $apiCache;
+}
 
-// Use existing database connection from config if available, otherwise create one
-try {
-    $db = new Database();
-    $conn = $db->connect();
-} catch (Exception $e) {
+if (!isset($conn) || !($conn instanceof PDO)) {
+    http_response_code(500);
     echo json_encode(['status' => 'error', 'message' => 'Database connection failed']);
     exit;
 }
- 
-// Handle preflight OPTIONS request for CORS 
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') { 
-    http_response_code(200); 
-    exit(); 
+
+if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
+    http_response_code(200);
+    exit();
 } 
  
-$data = json_decode(file_get_contents("php://input"), true); 
-if (empty($data)) $data = $_POST; 
-if (empty($data)) $data = $_GET; 
+$contentType = strtolower((string) ($_SERVER['CONTENT_TYPE'] ?? $_SERVER['HTTP_CONTENT_TYPE'] ?? ''));
+$isMultipart = (strpos($contentType, 'multipart/form-data') !== false);
+$data = array();
+if (!$isMultipart) {
+    $raw = file_get_contents('php://input');
+    $decoded = json_decode($raw, true);
+    if (is_array($decoded)) {
+        $data = $decoded;
+    }
+}
+if (empty($data)) {
+    $data = $_POST;
+}
+if (empty($data)) {
+    $data = $_GET;
+} 
  
 $action = $data['action'] ?? $_POST['action'] ?? $_GET['action'] ?? ''; 
 $user_id = $data['user_id'] ?? $_POST['user_id'] ?? $_GET['user_id'] ?? ''; 
- 
-// Fallback to token if user_id is not explicitly provided 
-if (empty($user_id)) { 
-    $headers = function_exists('getallheaders') ? getallheaders() : [];
-    $authorization = $headers['Authorization'] ?? $headers['authorization'] ?? ($_SERVER['HTTP_AUTHORIZATION'] ?? '');
-    if (!empty($authorization)) { 
-        $token = str_replace('Bearer ', '', $authorization); 
-        $tokenParts = explode('.', $token); 
-        if (count($tokenParts) == 3) { 
-            $payload = json_decode(base64_decode($tokenParts[1]), true); 
-            if (isset($payload['id'])) { 
-                $user_id = $payload['id']; 
-            } 
-        } 
-    } 
-} 
- 
-if (empty($user_id)) { 
+
+$tokenUser = null;
+try {
+    if (function_exists('verifyToken')) {
+        $tokenUser = verifyToken();
+    }
+} catch (Throwable $e) {
+    $tokenUser = null;
+}
+if (!is_array($tokenUser) || empty($tokenUser['id'])) {
+    http_response_code(401);
+    echo json_encode(['status' => 'error', 'message' => 'Unauthorized', 'is_locked' => true]);
+    exit;
+}
+$user_id = (int) $tokenUser['id'];
+$postedId = $data['user_id'] ?? $_POST['user_id'] ?? $_GET['user_id'] ?? '';
+if ($postedId !== '' && (string) $postedId !== (string) $user_id) {
+    http_response_code(403);
+    echo json_encode(['status' => 'error', 'message' => 'Not authorized']);
+    exit;
+}
+
+if ($action !== 'upload_verification' && empty($user_id)) { 
     echo json_encode(['status' => 'error', 'message' => 'User ID required', 'is_locked' => true]); 
     exit; 
 } 
@@ -96,8 +117,7 @@ try {
     // ACTION: UPLOAD DEALER VERIFICATION DOCUMENTS  
     // ==========================================  
     elseif ($action === 'upload_verification') {  
-        $user_id = $data['user_id'] ?? $_POST['user_id'] ?? $_GET['user_id'] ?? '';  
-  
+        // Token already required — never trust a different posted user_id.
         if (empty($user_id)) {  
             echo json_encode(['status' => 'error', 'message' => 'User ID is required']);  
             exit;  
@@ -109,26 +129,32 @@ try {
             exit; 
         } 
 
-        $documentRoot = rtrim($_SERVER['DOCUMENT_ROOT'], '/');
-        // Pointing directly to the root assets folder, identically to add_property.php
-        $uploadDir = $documentRoot . '/assets/images/dealer_docs/'; 
-
-        // Fallback if DOCUMENT_ROOT fails or isn't set up correctly
-        if (!is_dir($documentRoot . '/assets/')) {
-            $uploadDir = '../../../../assets/images/dealer_docs/';
-        }
-
-        if (!is_dir($uploadDir)) { 
-            if (!mkdir($uploadDir, 0755, true)) {
-                echo json_encode(['status' => 'error', 'message' => 'Failed to create upload directory.']);
-                exit;
+        $documentRoot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
+        $uploadCandidates = array(
+            $documentRoot . '/assets/images/dealer_docs/',
+            __DIR__ . '/../../../assets/images/dealer_docs/',
+            __DIR__ . '/../../../../assets/images/dealer_docs/',
+            __DIR__ . '/../../../house/assets/images/dealer_docs/',
+        );
+        $uploadDir = '';
+        foreach ($uploadCandidates as $candidate) {
+            $dir = rtrim(str_replace('\\', '/', $candidate), '/') . '/';
+            if (is_dir($dir) || @mkdir($dir, 0755, true)) {
+                if (is_dir($dir) && is_writable($dir)) {
+                    $uploadDir = $dir;
+                    break;
+                }
             }
+        }
+        if ($uploadDir === '') {
+            echo json_encode(['status' => 'error', 'message' => 'Failed to create upload directory.']);
+            exit;
         } 
 
         $fileExtension = strtolower(pathinfo($_FILES['document']['name'], PATHINFO_EXTENSION)); 
         $allowedExtensions = ['jpg', 'jpeg', 'png', 'pdf']; 
 
-        if (!in_array($fileExtension, $allowedExtensions)) { 
+        if (!in_array($fileExtension, $allowedExtensions, true)) { 
             echo json_encode(['status' => 'error', 'message' => 'Invalid file format. Only JPG, PNG, and PDF are allowed.']); 
             exit; 
         } 
@@ -142,9 +168,12 @@ try {
             $dbPath = 'assets/images/dealer_docs/' . $fileName;   
                
             // Update BOTH columns just in case, and set status to pending (0)
-            $stmt = $conn->prepare("UPDATE users SET verification_doc = ?, identity_verified = 0 WHERE id = ? AND role = 'dealer'");   
+            $stmt = $conn->prepare("UPDATE users SET verification_doc = ?, identity_verified = 0 WHERE id = ?");
                
-            if ($stmt->execute([$dbPath, $user_id])) {   
+            if ($stmt->execute([$dbPath, $user_id]) && $stmt->rowCount() >= 0) {
+                if (function_exists('hr_api_cache_clear')) {
+                    hr_api_cache_clear('dealer_status');
+                }
                 echo json_encode([   
                     'status' => 'success',   
                     'message' => 'Verification document uploaded successfully. Please wait for admin approval.',   
@@ -160,6 +189,13 @@ try {
     } 
   
     // Default: Return full dashboard status 
+    $statusCacheKey = 'u' . (int) $user_id;
+    $cachedStatus = function_exists('hr_api_cache_get') ? hr_api_cache_get('dealer_status', $statusCacheKey) : null;
+    if (is_array($cachedStatus)) {
+        hr_api_cache_send($cachedStatus, true, true);
+        exit;
+    }
+
     $stmtUser = $conn->prepare("SELECT name, role, identity_verified, verification_doc FROM users WHERE id = ?"); 
     $stmtUser->execute([$user_id]); 
     $user = $stmtUser->fetch(PDO::FETCH_ASSOC); 
@@ -232,19 +268,17 @@ try {
     $plan_name = ($sub_status === 'active') ? 'Dealer Pro' : 'Free Trial';
   
     $active_tenants = 0;
-    try {
-        $stmtTenants = $conn->prepare("SELECT COUNT(*) as total FROM rentals WHERE dealer_id = ? AND status = 'active'");
-        $stmtTenants->execute([$user_id]);
-        $tenantsData = $stmtTenants->fetch(PDO::FETCH_ASSOC);
-        $active_tenants = $tenantsData['total'] ?? 0;
-    } catch (PDOException $e) {}
-
     $total_views = 0;
     try {
-        $stmtViews = $conn->prepare("SELECT SUM(views) as total FROM properties WHERE dealer_id = ?");
-        $stmtViews->execute([$user_id]);
-        $viewsData = $stmtViews->fetch(PDO::FETCH_ASSOC);
-        $total_views = $viewsData['total'] ?? 0;
+        $stmtStats = $conn->prepare("
+            SELECT
+              (SELECT COUNT(*) FROM rentals WHERE dealer_id = ? AND status = 'active') AS active_tenants,
+              (SELECT COALESCE(SUM(views), 0) FROM properties WHERE dealer_id = ?) AS total_views
+        ");
+        $stmtStats->execute([$user_id, $user_id]);
+        $statsRow = $stmtStats->fetch(PDO::FETCH_ASSOC) ?: [];
+        $active_tenants = $statsRow['active_tenants'] ?? 0;
+        $total_views = $statsRow['total_views'] ?? 0;
     } catch (PDOException $e) {}
 
     $recent_payments = [];
@@ -265,7 +299,7 @@ try {
         $recent_payments = [];
     }
 
-    echo json_encode([ 
+    $payload = json_encode([ 
         'status' => 'success', 
         'is_dealer' => true, 
         'name' => $user['name'], 
@@ -284,7 +318,14 @@ try {
         'recent_payments' => $recent_payments,
         'is_locked' => $is_locked, 
         'lock_message' => $lock_message 
-    ]); 
+    ]);
+    if (function_exists('hr_api_cache_put') && function_exists('hr_api_cache_send')) {
+        $wrap = hr_api_cache_put('dealer_status', $statusCacheKey, $payload, 20);
+        hr_api_cache_send($wrap, false, true);
+        exit;
+    }
+    echo $payload;
+    exit; 
   
 } catch (PDOException $e) {  
     echo json_encode(['status' => 'error', 'message' => 'Database error: ' . $e->getMessage()]);  

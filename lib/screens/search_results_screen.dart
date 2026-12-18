@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import '../widgets/app_logo.dart';
 import 'package:flutter/foundation.dart';
 import 'dart:async';
 import 'dart:io';
@@ -431,9 +430,26 @@ class _SearchResultsScreenState extends State<SearchResultsScreen> {
       else if (_selectedCategory != 'All')
         cleanParams.remove('purpose');
 
-      // Fetch ALL properties and apply completely robust client-side filtering
-      // because the backend SQL queries often fail on case mapping or string structure
-      final results = await ApiService.fetchProperties({});
+      // Prefer server-side country/city filters; keep client filters below
+      // for older backends / fuzzy matching.
+      final apiParams = <String, String>{};
+      for (final key in [
+        'country',
+        'city',
+        'location',
+        'type',
+        'purpose',
+        'featured',
+        'bedrooms',
+        'minPrice',
+        'maxPrice',
+      ]) {
+        final v = cleanParams[key];
+        if (v != null && v.trim().isNotEmpty) apiParams[key] = v.trim();
+      }
+      final results = await ApiService.fetchProperties(
+        apiParams.isEmpty ? null : apiParams,
+      );
 
       final zedBineTypes = ['salon', 'gadget', 'mechanic', 'other_service'];
       List<dynamic> filteredResults = results.where((p) {
@@ -610,20 +626,10 @@ class _SearchResultsScreenState extends State<SearchResultsScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: GestureDetector(
-          onTap: () => context.go('/home'),
-          child: Row(
-            children: [
-              const AppBrand(textColor: Colors.white),
-              if (MediaQuery.of(context).size.width > 350) ...[
-                const SizedBox(width: 8),
-                const Text(
-                  '| Search Results',
-                  style: TextStyle(color: Colors.white70, fontSize: 16),
-                ),
-              ],
-            ],
-          ),
+        title: const Text(
+          'Search Results',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
         ),
         backgroundColor: isDark
             ? const Color(0xFF1E1E1E)

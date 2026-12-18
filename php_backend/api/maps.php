@@ -1,6 +1,7 @@
-<?php 
+<?php
+require_once __DIR__ . '/includes/hr_cors.php';
+if (function_exists('hr_apply_cors')) { hr_apply_cors(); }
 header('Content-Type: application/json'); 
-header('Access-Control-Allow-Origin: *'); 
 header('Access-Control-Allow-Methods: GET, POST'); 
 header('Access-Control-Allow-Headers: Content-Type'); 
 
@@ -30,13 +31,27 @@ if (empty($action)) {
     exit; 
 } 
 
-if ($action === 'get_api_key') { 
-    // Optionally secure this endpoint if needed 
-    echo json_encode([ 
-        'status' => 'success', 
-        'api_key' => GOOGLE_MAPS_API_KEY 
-    ]); 
-    exit; 
+if ($action === 'get_api_key') {
+    // SECURITY: Require signed Flutter app header — block anonymous key scraping.
+    $tsRaw = trim((string) ($_SERVER['HTTP_X_APP_TIMESTAMP'] ?? ''));
+    $sigRaw = strtolower(trim((string) ($_SERVER['HTTP_X_APP_SIGNATURE'] ?? '')));
+    $secret = defined('APP_REQUEST_SECRET') && trim((string) APP_REQUEST_SECRET) !== ''
+        ? (string) APP_REQUEST_SECRET
+        : 'HR_Afr1ca_AppSig_2026_v1_9xK4mP8qW2';
+    $methodUpper = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'POST'));
+    $expected = ($tsRaw !== '' && ctype_digit($tsRaw) && abs(time() - (int) $tsRaw) <= 600)
+        ? hash_hmac('sha256', $tsRaw . ':' . $methodUpper . ':/php_backend/api/maps.php', $secret)
+        : '';
+    if ($expected === '' || $sigRaw === '' || !hash_equals($expected, $sigRaw)) {
+        http_response_code(403);
+        echo json_encode(['status' => 'error', 'message' => 'Forbidden']);
+        exit;
+    }
+    echo json_encode([
+        'status' => 'success',
+        'api_key' => GOOGLE_MAPS_API_KEY
+    ]);
+    exit;
 } 
 
 if ($action === 'geocode') { 
@@ -55,7 +70,8 @@ if ($action === 'geocode') {
     curl_setopt($ch, CURLOPT_URL, $url); 
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true); 
     // Add SSL fix for local testing or strict servers 
-    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false); 
+    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2); 
     $response = curl_exec($ch); 
     $curl_error = curl_error($ch); 
     curl_close($ch); 
@@ -105,7 +121,8 @@ if ($action === 'autocomplete') {
     $ch = curl_init(); 
     curl_setopt($ch, CURLOPT_URL, $url); 
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true); 
-    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false); 
+    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2); 
     $response = curl_exec($ch); 
     $curl_error = curl_error($ch); 
     curl_close($ch); 
@@ -146,7 +163,8 @@ if ($action === 'place_details') {
     $ch = curl_init(); 
     curl_setopt($ch, CURLOPT_URL, $url); 
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, true); 
-    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false); 
+    curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+    curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2); 
     $response = curl_exec($ch); 
     $curl_error = curl_error($ch); 
     curl_close($ch); 

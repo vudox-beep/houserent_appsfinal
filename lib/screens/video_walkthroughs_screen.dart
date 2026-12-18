@@ -3,9 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/session_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
-import 'dealer/dealer_payment_webview_screen.dart';
+import '../widgets/tenant_pro_payment_sheet.dart';
 import '../services/api_service.dart';
 
 class VideoWalkthroughsScreen extends StatefulWidget {
@@ -87,7 +88,7 @@ class _VideoWalkthroughsScreenState extends State<VideoWalkthroughsScreen> {
 
   Future<void> _checkLoginStatus() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token');
+    final token = await SessionStorage.getToken();
     final role = prefs.getString('role') ?? '';
 
     if (token == null || token.isEmpty) return;
@@ -126,22 +127,11 @@ class _VideoWalkthroughsScreenState extends State<VideoWalkthroughsScreen> {
     });
 
     try {
-      final response = await http.post(
-        Uri.parse('https://houseforrent.site/api/tenant_contact_payment.php'),
-        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-        body: {'action': 'get_status', 'user_id': _currentUserId},
-      );
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data is Map &&
-            data['status'] == 'success' &&
-            data['has_paid'] == true &&
-            mounted) {
-          setState(() {
-            _hasPaidContactAccess = true;
-          });
-        }
+      final paid = await ApiService.hasTenantProAccess(userId: _currentUserId);
+      if (mounted) {
+        setState(() {
+          _hasPaidContactAccess = paid;
+        });
       }
     } catch (_) {
       // Keep UI resilient if payment status check fails.
@@ -161,11 +151,11 @@ class _VideoWalkthroughsScreenState extends State<VideoWalkthroughsScreen> {
       builder: (context) => AlertDialog(
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         title: const Text(
-          'Premium Contact Access',
+          'Tenant Pro Subscription',
           style: TextStyle(fontWeight: FontWeight.bold),
         ),
         content: const Text(
-          'Pay once to unlock direct contact details for listings.',
+          'Subscribe for 1 month to unlock direct contact details for listings.',
         ),
         actions: [
           TextButton(
@@ -178,7 +168,7 @@ class _VideoWalkthroughsScreenState extends State<VideoWalkthroughsScreen> {
               backgroundColor: const Color(0xFFFFC107),
               foregroundColor: Colors.black87,
             ),
-            child: Text(_isLoggedIn ? 'Pay Now' : 'Login to Pay'),
+            child: Text(_isLoggedIn ? 'Subscribe · 1 Month' : 'Login to Subscribe'),
           ),
         ],
       ),
@@ -198,19 +188,28 @@ class _VideoWalkthroughsScreenState extends State<VideoWalkthroughsScreen> {
     final phone = (profile['phone'] ?? '').toString();
     final email = (profile['email'] ?? '').toString();
     final name = (profile['name'] ?? '').toString();
-    final url =
-        'https://houseforrent.site/api/tenant_contact_payment.php?action=pay_page&user_id=$_currentUserId&phone=${Uri.encodeComponent(phone)}&email=${Uri.encodeComponent(email)}&name=${Uri.encodeComponent(name)}';
-
     if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (context) => DealerPaymentWebviewScreen(url: url),
-      ),
+    final paidResult = await TenantProPaymentSheet.show(
+      context: context,
+      userId: _currentUserId,
+      initialPhone: phone,
+      initialEmail: email,
+      initialName: name,
     );
 
-    await _checkContactAccessStatus();
-    if (_hasPaidContactAccess) {
+    if (paidResult == true) {
+      if (mounted) setState(() => _hasPaidContactAccess = true);
       await onPaidSuccess();
+      return;
+    }
+
+    for (var i = 0; i < 4; i++) {
+      await _checkContactAccessStatus();
+      if (_hasPaidContactAccess) {
+        await onPaidSuccess();
+        return;
+      }
+      await Future.delayed(Duration(milliseconds: 700 * (i + 1)));
     }
   }
 
@@ -278,7 +277,18 @@ class _VideoWalkthroughsScreenState extends State<VideoWalkthroughsScreen> {
   }
 
   Future<void> _openContactSheet(Map<String, dynamic> property) async {
-    final phone = _dealerPhone(property);
+    var phone = _dealerPhone(property);
+    if (phone.isEmpty && property['id'] != null) {
+      try {
+        final detail = await ApiService.fetchPropertyDetails(
+          property['id'].toString(),
+        );
+        phone = _dealerPhone(detail);
+        if (phone.isNotEmpty) {
+          property['dealer_phone'] = phone;
+        }
+      } catch (_) {}
+    }
     final title = (property['title'] ?? 'this listing').toString();
     if (phone.isEmpty) {
       if (!mounted) return;
@@ -786,7 +796,7 @@ class _VideoWalkthroughsScreenState extends State<VideoWalkthroughsScreen> {
                                 label: Text(
                                   _hasPaidContactAccess
                                       ? 'Contact owner'
-                                      : 'Unlock to contact',
+                                      : 'Subscribe · 1 mo',
                                 ),
                               ),
                               const SizedBox(width: 8),

@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS `rent_savings_transactions` (
   `fee` decimal(12,2) NOT NULL DEFAULT 0.00,
   `net_amount` decimal(12,2) NOT NULL,
   `currency` varchar(3) NOT NULL DEFAULT 'ZMW',
-  `status` enum('pending','completed','failed','cancelled') NOT NULL DEFAULT 'pending',
+  `status` enum('pending','processing','completed','failed','cancelled') NOT NULL DEFAULT 'pending',
   `reference` varchar(100) NOT NULL,
   `provider_reference` varchar(255) DEFAULT NULL,
   `payment_method` varchar(50) DEFAULT NULL,
@@ -40,3 +40,9 @@ CREATE TABLE IF NOT EXISTS `rent_savings_transactions` (
   CONSTRAINT `fk_rent_savings_transaction_account` FOREIGN KEY (`account_id`) REFERENCES `rent_savings_accounts` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_rent_savings_transaction_tenant` FOREIGN KEY (`tenant_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+-- Upgrade databases created from earlier versions of this schema.
+ALTER TABLE `rent_savings_transactions`
+  MODIFY COLUMN `status` enum('pending','processing','completed','failed','cancelled')
+  NOT NULL DEFAULT 'pending';
+

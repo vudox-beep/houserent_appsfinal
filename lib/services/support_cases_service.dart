@@ -1,13 +1,12 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
-import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
+import 'session_storage.dart';
 
 /// Rent disputes + maintenance tickets (single backend: support_cases.php).
 class SupportCasesService {
   static Future<Map<String, String>> _headers() async {
-    final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token') ?? '';
+    final token = await SessionStorage.getToken();
     return {
       'Content-Type': 'application/json',
       'Accept': 'application/json',

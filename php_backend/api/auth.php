@@ -1,18 +1,38 @@
 <?php
 // auth.php - Helper functions for authentication
-require_once 'db.php';
+require_once __DIR__ . '/db.php';
+
+// Prefer shared site JWT so /api/rent_savings.php and login use the same secret.
+foreach ([
+    __DIR__ . '/../../config/jwt.php',           // public_html/config/jwt.php
+    __DIR__ . '/../../../config/jwt.php',
+    dirname(__DIR__, 2) . '/config/jwt.php',
+    __DIR__ . '/../../config/config.php',        // may define JWT_SECRET
+    dirname(__DIR__) . '/config/config.php',
+] as $__jwtFile) {
+    if (is_file($__jwtFile)) {
+        require_once $__jwtFile;
+        if (defined('JWT_SECRET') && strlen((string) JWT_SECRET) >= 16) {
+            break;
+        }
+    }
+}
 
 function authSecret() {
+    if (defined('JWT_SECRET') && strlen(trim((string) JWT_SECRET)) >= 16) {
+        return (string) JWT_SECRET;
+    }
+
     $secret = getenv('JWT_SECRET');
     if ($secret === false || trim($secret) === '') {
         $secret = $_SERVER['JWT_SECRET'] ?? $_ENV['JWT_SECRET'] ?? '';
     }
 
-    if (strlen((string)$secret) < 32) {
-        throw new RuntimeException('JWT_SECRET must be configured with at least 32 characters');
+    if (strlen((string) $secret) < 16) {
+        throw new RuntimeException('JWT_SECRET must be configured (upload config/jwt.php)');
     }
 
-    return (string)$secret;
+    return (string) $secret;
 }
 
 function base64UrlEncode($value) {

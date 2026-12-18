@@ -40,32 +40,44 @@ class AppBrand extends StatelessWidget {
     this.logoSize = 34,
     this.textColor,
     this.fontSize = 20,
+    this.showName = true,
+    this.compact = false,
   });
 
   final double logoSize;
   final Color? textColor;
   final double fontSize;
+  final bool showName;
+  /// Slightly smaller type for crowded app bars.
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
+    final size = compact ? (logoSize * 0.9).clamp(26.0, 34.0) : logoSize;
+    final textSize = compact ? (fontSize * 0.9).clamp(15.0, 18.0) : fontSize;
+
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        AppLogo(size: logoSize),
-        const SizedBox(width: 8),
-        Flexible(
-          child: Text(
+        AppLogo(size: size),
+        if (showName) ...[
+          SizedBox(width: compact ? 6 : 8),
+          // Keep the app name visible — avoid Flexible(min Row) which can
+          // collapse the label to zero width under crowded AppBar actions.
+          Text(
             'HouseRent Africa',
             maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            softWrap: false,
+            overflow: TextOverflow.visible,
             style: TextStyle(
               color: textColor,
-              fontSize: fontSize,
+              fontSize: textSize,
               fontWeight: FontWeight.w900,
               letterSpacing: -0.5,
+              height: 1.1,
             ),
           ),
-        ),
+        ],
       ],
     );
   }

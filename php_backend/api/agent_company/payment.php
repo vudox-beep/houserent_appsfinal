@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/../includes/hr_cors.php';
+if (function_exists('hr_apply_cors')) { hr_apply_cors(); }
 /**
  * Agent / Private Company subscription payment.
  * Same Lenco configuration & flow as api/tenant_contact_payment.php —
@@ -9,7 +11,6 @@
  *
  * Actions: get_status | initiate | verify | history | pay_page
  */
-header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
@@ -33,6 +34,8 @@ foreach ([
 }
 
 require_once __DIR__ . '/helpers.php';
+require_once __DIR__ . '/../includes/hr_payment_security.php';
+require_once __DIR__ . '/../auth.php';
 
 $lencoPath = __DIR__ . '/../includes/LencoAPI.php';
 if (is_file($lencoPath)) {
@@ -75,7 +78,11 @@ if (!class_exists('LencoAPI')) {
             curl_setopt($ch, CURLOPT_URL, $url);
             curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
             curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
-            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+            curl_setopt($ch, CURLOPT_USERAGENT, 'HouseRentAfrica-Backend/1.0');
+            curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+            curl_setopt($ch, CURLOPT_TIMEOUT, 45);
             if ($method === 'POST') {
                 curl_setopt($ch, CURLOPT_POST, 1);
                 curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($data));
@@ -231,12 +238,17 @@ function acp_user_has_subscription(PDO $conn, $userId)
 function acp_ensure_pending_transaction(PDO $conn, $userId, $reference, $amount, $currency, $message)
 {
     $reference = trim((string) $reference);
-    if ($reference === '') {
+    $userId = (int) $userId;
+    if ($reference === '' || $userId < 1) {
         return;
     }
-    $check = $conn->prepare('SELECT id FROM transactions WHERE reference = ? LIMIT 1');
+    $check = $conn->prepare('SELECT id, user_id FROM transactions WHERE reference = ? LIMIT 1');
     $check->execute([$reference]);
-    if ($check->fetch()) {
+    $row = $check->fetch(PDO::FETCH_ASSOC);
+    if ($row) {
+        if ((int) $row['user_id'] !== $userId) {
+            throw new RuntimeException('Payment reference belongs to another account');
+        }
         return;
     }
     try {
@@ -408,19 +420,41 @@ if (empty($data)) {
 }
 
 $action = $data['action'] ?? $_GET['action'] ?? '';
-$user_id = $data['user_id'] ?? $_GET['user_id'] ?? '';
+$claimed_user_id = $data['user_id'] ?? $_GET['user_id'] ?? '';
 
-if ($user_id === '' || $user_id === null) {
-    header('Content-Type: application/json');
-    echo json_encode(['status' => 'error', 'message' => 'User ID is required']);
-    exit;
+// pay_page / verify: reference binding. Other actions need auth when Bearer present; pay_page keeps query user for WebView bootstrap only.
+if ($action === 'pay_page') {
+    $user_id = (int) $claimed_user_id;
+    if ($user_id < 1) {
+        header('Content-Type: application/json');
+        echo json_encode(['status' => 'error', 'message' => 'User ID is required']);
+        exit;
+    }
+} elseif ($action === 'verify') {
+    $user_id = (int) $claimed_user_id; // rebound below from reference owner
+} else {
+    // Soft require: if Bearer sent, enforce it; else allow claimed id for legacy app builds (still bind on verify).
+    $tokenUser = hr_sec_bearer_user();
+    if ($tokenUser) {
+        $user_id = hr_sec_require_user_id($claimed_user_id, true);
+    } else {
+        $user_id = (int) $claimed_user_id;
+        if ($user_id < 1) {
+            header('Content-Type: application/json');
+            echo json_encode(['status' => 'error', 'message' => 'User ID is required']);
+            exit;
+        }
+    }
 }
 
-$meta = acp_account_meta($conn, $user_id);
-if (!$meta) {
-    header('Content-Type: application/json');
-    echo json_encode(['status' => 'error', 'message' => 'User must be an agent or company account']);
-    exit;
+$meta = null;
+if ($action !== 'verify') {
+    $meta = acp_account_meta($conn, $user_id);
+    if (!$meta) {
+        header('Content-Type: application/json');
+        echo json_encode(['status' => 'error', 'message' => 'User must be an agent or company account']);
+        exit;
+    }
 }
 
 if ($action === 'get_status') {
@@ -469,8 +503,16 @@ if ($action === 'initiate') {
 
     $amount = (float) $meta['fee'];
     $currency = 'ZMW';
-    $lenco = new LencoAPI();
-    $response = $lenco->initiateMobileMoney($amount, $currency, $phone, $operator, $country);
+    foreach ([__DIR__ . '/../../../house/config/config.php', __DIR__ . '/../../config/config.php'] as $cfgP) {
+        if (is_file($cfgP) && !defined('LIPILA_API_KEY')) { require_once $cfgP; break; }
+    }
+    foreach ([__DIR__ . '/../../../house/includes/BusinessPaymentGateway.php', __DIR__ . '/../../includes/BusinessPaymentGateway.php'] as $gwP) {
+        if (is_file($gwP)) { require_once $gwP; break; }
+    }
+    $lenco = class_exists('BusinessPaymentGateway') ? new BusinessPaymentGateway() : new LencoAPI();
+    $response = ($lenco instanceof BusinessPaymentGateway)
+        ? $lenco->initiateMobileMoney($amount, $currency, $phone, $operator, $country, 'LPL-AC', (string) ($meta['tx_message'] ?? 'HouseRent Agent/Company Subscription'))
+        : $lenco->initiateMobileMoney($amount, $currency, $phone, $operator, $country);
 
     if (isset($response['status']) && $response['status'] === true) {
         $reference = $response['data']['reference']
@@ -503,9 +545,12 @@ if ($action === 'initiate') {
 
 if ($action === 'verify') {
     header('Content-Type: application/json');
-    $reference = $data['reference'] ?? $_GET['reference'] ?? '';
-    if ($reference === '') {
-        echo json_encode(['status' => 'error', 'message' => 'Reference is required']);
+    $reference = trim((string) ($data['reference'] ?? $_GET['reference'] ?? ''));
+    // Authoritative owner from pending/initiated transaction — never client user_id alone.
+    $user_id = hr_sec_bind_payment_user($conn, $reference, $claimed_user_id);
+    $meta = acp_account_meta($conn, $user_id);
+    if (!$meta) {
+        echo json_encode(['status' => 'error', 'message' => 'User must be an agent or company account']);
         exit;
     }
 
@@ -519,16 +564,13 @@ if ($action === 'verify') {
         exit;
     }
 
-    acp_ensure_pending_transaction(
-        $conn,
-        $user_id,
-        $reference,
-        (float) $meta['fee'],
-        'ZMW',
-        $meta['tx_message']
-    );
-
-    $lenco = new LencoAPI();
+    foreach ([__DIR__ . '/../../../house/config/config.php', __DIR__ . '/../../config/config.php'] as $cfgP) {
+        if (is_file($cfgP) && !defined('LIPILA_API_KEY')) { require_once $cfgP; break; }
+    }
+    foreach ([__DIR__ . '/../../../house/includes/BusinessPaymentGateway.php', __DIR__ . '/../../includes/BusinessPaymentGateway.php'] as $gwP) {
+        if (is_file($gwP)) { require_once $gwP; break; }
+    }
+    $lenco = class_exists('BusinessPaymentGateway') ? new BusinessPaymentGateway() : new LencoAPI();
     $result = $lenco->verifyTransaction($reference);
     $settled = acp_settle_from_lenco($conn, $user_id, $reference, is_array($result) ? $result : []);
 
@@ -551,9 +593,9 @@ if ($action === 'verify') {
     }
 
     echo json_encode([
-        'status' => $settled['status'] ?? 'error',
-        'message' => $settled['message'] ?? 'Verification failed',
-        'has_paid' => !empty($settled['has_paid']),
+        'status' => 'error',
+        'message' => $settled['message'] ?? 'Unable to verify transaction',
+        'has_paid' => false,
     ]);
     exit;
 }

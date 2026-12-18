@@ -1,11 +1,13 @@
 <?php
+require_once __DIR__ . '/includes/hr_cors.php';
+if (function_exists('hr_apply_cors')) { hr_apply_cors(); }
 header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
 require_once 'db.php';
 require_once 'auth.php';
+require_once __DIR__ . '/includes/api_cache.php';
 
 // Handle preflight OPTIONS request for CORS
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
@@ -19,6 +21,13 @@ if (!$data) $data = $_GET;
 
 $user = authorize(['dealer', 'admin']);
 $user_id = (int)$user['id'];
+
+$subCacheKey = 'u' . $user_id;
+$cachedSub = hr_api_cache_get('dealer_sub', $subCacheKey);
+if (is_array($cachedSub)) {
+    hr_api_cache_send($cachedSub, true, true);
+    exit;
+}
 
 // Check user role, identity verification, and name, and verification_doc
 $stmtUser = $conn->prepare("SELECT name, role, identity_verified, verification_doc FROM users WHERE id = ?");
@@ -114,27 +123,24 @@ try {
     $recent_payments = [];
 }
 
-// Fetch total active tenants (checking rentals table instead of tenants)
+// Fetch total active tenants and views in one round-trip
 $active_tenants = 0;
-try {
-    $stmtTenants = $conn->prepare("SELECT COUNT(*) as total FROM rentals WHERE dealer_id = ? AND status = 'active'");
-    $stmtTenants->execute([$user_id]);
-    $tenantsData = $stmtTenants->fetch(PDO::FETCH_ASSOC);
-    $active_tenants = $tenantsData['total'] ?? 0;
-} catch (PDOException $e) {}
-
-// Fetch total property views
 $total_views = 0;
 try {
-    $stmtViews = $conn->prepare("SELECT SUM(views) as total FROM properties WHERE dealer_id = ?");
-    $stmtViews->execute([$user_id]);
-    $viewsData = $stmtViews->fetch(PDO::FETCH_ASSOC);
-    $total_views = $viewsData['total'] ?? 0;
+    $stmtStats = $conn->prepare("
+        SELECT
+          (SELECT COUNT(*) FROM rentals WHERE dealer_id = ? AND status = 'active') AS active_tenants,
+          (SELECT COALESCE(SUM(views), 0) FROM properties WHERE dealer_id = ?) AS total_views
+    ");
+    $stmtStats->execute([$user_id, $user_id]);
+    $statsRow = $stmtStats->fetch(PDO::FETCH_ASSOC) ?: [];
+    $active_tenants = $statsRow['active_tenants'] ?? 0;
+    $total_views = $statsRow['total_views'] ?? 0;
 } catch (PDOException $e) {}
 
 $plan_name = ($sub_status === 'active') ? 'Dealer Pro' : 'Free Trial';
 
-echo json_encode([
+$payload = json_encode([
     'status' => 'success',
     'is_dealer' => true,
     'name' => $user['name'],
@@ -151,4 +157,7 @@ echo json_encode([
     'active_tenants' => $active_tenants,
     'total_views' => $total_views
 ]);
+$wrap = hr_api_cache_put('dealer_sub', $subCacheKey, $payload, 20);
+hr_api_cache_send($wrap, false, true);
+exit;
 ?>

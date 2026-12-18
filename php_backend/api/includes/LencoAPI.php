@@ -28,13 +28,18 @@ class LencoAPI {
         $headers = [ 
             'Authorization: ' . $this->getAuthorizationHeader(), 
             'Content-Type: application/json', 
-            'Accept: application/json' 
+            'Accept: application/json',
+            'User-Agent: HouseRentAfrica-Backend/1.0'
         ]; 
 
         curl_setopt($ch, CURLOPT_URL, $url); 
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true); 
         curl_setopt($ch, CURLOPT_HTTPHEADER, $headers); 
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false); // For dev/localhost 
+        curl_setopt($ch, CURLOPT_USERAGENT, 'HouseRentAfrica-Backend/1.0');
+        curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 45); 
 
         if ($method === 'POST') { 
             curl_setopt($ch, CURLOPT_POST, 1); 
@@ -163,3 +168,4 @@ class LencoAPI {
     } 
 } 
 ?>
+

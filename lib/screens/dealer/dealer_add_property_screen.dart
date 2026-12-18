@@ -296,7 +296,7 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
         'currency': _currency,
         'property_type':
             _propertyType, // e.g., 'Boarding Houses', 'Wedding Lodges', 'Studios'
-        'listing_purpose': _purpose,
+        'listing_purpose': _purpose.toLowerCase(),
         'description': _descriptionController.text,
         'location': _addressController.text, // API expects 'location'
         'city': _cityController.text,
@@ -373,20 +373,20 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
   Widget _buildLabel(String text, {bool required = false}) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8.0),
+      padding: const EdgeInsets.only(bottom: 7.0),
       child: RichText(
         text: TextSpan(
           text: text,
           style: TextStyle(
-            fontWeight: FontWeight.bold,
-            color: isDark ? Colors.white : Colors.black87,
-            fontSize: 14,
+            fontWeight: FontWeight.w700,
+            color: isDark ? Colors.white : const Color(0xFF1F2937),
+            fontSize: 13.5,
           ),
           children: [
             if (required)
               const TextSpan(
                 text: ' *',
-                style: TextStyle(color: Colors.red),
+                style: TextStyle(color: Color(0xFFDC2626)),
               ),
           ],
         ),
@@ -397,49 +397,135 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final pageColor = isDark ? const Color(0xFF121212) : Colors.white;
-    final surfaceColor = isDark ? const Color(0xFF1E1E1E) : Colors.white;
-    final primaryTextColor = isDark ? Colors.white : Colors.black87;
-    final secondaryTextColor = isDark ? Colors.white70 : Colors.black54;
-    final borderColor = isDark ? Colors.white12 : Colors.grey.shade300;
+    final pageColor = isDark ? const Color(0xFF111315) : const Color(0xFFF7F7F9);
+    final surfaceColor = isDark ? const Color(0xFF1B1E22) : Colors.white;
+    final primaryTextColor = isDark ? Colors.white : const Color(0xFF1A1C1E);
+    final secondaryTextColor = isDark ? Colors.white70 : const Color(0xFF6B7280);
+    final borderColor = isDark ? Colors.white12 : const Color(0xFFE5E7EB);
+    const brandBrown = Color(0xFF5A3D31);
+    const brandGold = Color(0xFFFFC107);
+
+    final modernInputTheme = Theme.of(context).inputDecorationTheme.copyWith(
+      filled: true,
+      fillColor: surfaceColor,
+      hintStyle: TextStyle(color: secondaryTextColor, fontSize: 13.5),
+      labelStyle: TextStyle(color: primaryTextColor, fontSize: 14),
+      prefixIconColor: secondaryTextColor,
+      suffixIconColor: secondaryTextColor,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: borderColor),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide(color: borderColor),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: const BorderSide(color: brandGold, width: 1.6),
+      ),
+    );
 
     return Scaffold(
       backgroundColor: pageColor,
       appBar: AppBar(
-        title: Text(_isEditing ? 'Edit Property' : 'Add New Property'),
-        backgroundColor: const Color(0xFF5A3D31), // Dark brown theme
+        title: Text(
+          _isEditing ? 'Edit Listing' : 'Add New Listing',
+          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 18),
+        ),
+        backgroundColor: brandBrown,
         foregroundColor: Colors.white,
         elevation: 0,
       ),
-      body: SingleChildScrollView(
-        child: Padding(
-          padding: const EdgeInsets.all(24.0),
-          child: Form(
-            key: _formKey,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _buildLabel('Property Title', required: true),
-                TextFormField(
-                  controller: _titleController,
-                  decoration: InputDecoration(
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(4),
-                      borderSide: BorderSide(color: Colors.grey.shade300),
+      body: Theme(
+        data: Theme.of(context).copyWith(
+          canvasColor: surfaceColor,
+          inputDecorationTheme: modernInputTheme,
+          textTheme: Theme.of(context).textTheme.apply(
+            bodyColor: primaryTextColor,
+            displayColor: primaryTextColor,
+          ),
+        ),
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 18, 18, 28),
+            child: Form(
+              key: _formKey,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Step 1 of 2 modern header card
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    margin: const EdgeInsets.only(bottom: 20),
+                    decoration: BoxDecoration(
+                      color: surfaceColor,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: borderColor),
                     ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(4),
-                      borderSide: BorderSide(color: Colors.grey.shade300),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 12,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              _isEditing
+                                  ? 'Step 1 of 2 · Update Details'
+                                  : 'Step 1 of 2 · Property Details',
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w800,
+                                color: primaryTextColor,
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: brandGold.withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Text(
+                                'Next: Photos',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: isDark ? brandGold : brandBrown,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(99),
+                          child: LinearProgressIndicator(
+                            value: 0.5,
+                            minHeight: 6,
+                            backgroundColor: borderColor,
+                            valueColor: const AlwaysStoppedAnimation<Color>(
+                              brandGold,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  validator: (value) =>
-                      value!.isEmpty ? 'Please enter a title' : null,
-                ),
-                const SizedBox(height: 24),
+                  _buildLabel('Property Title', required: true),
+                  TextFormField(
+                    controller: _titleController,
+                    decoration: const InputDecoration(
+                      hintText: 'e.g. Modern 3-Bedroom House in Kabulonga',
+                    ),
+                    validator: (value) =>
+                        value!.isEmpty ? 'Please enter a title' : null,
+                  ),
+                  const SizedBox(height: 20),
 
                 LayoutBuilder(
                   builder: (context, constraints) {
@@ -462,19 +548,19 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                                 keyboardType: TextInputType.number,
                                 decoration: InputDecoration(
                                   border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(4),
+                                    borderRadius: BorderRadius.circular(12),
                                     borderSide: BorderSide(
-                                      color: Colors.grey.shade300,
+                                      color: borderColor,
                                     ),
                                   ),
                                   enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(4),
+                                    borderRadius: BorderRadius.circular(12),
                                     borderSide: BorderSide(
-                                      color: Colors.grey.shade300,
+                                      color: borderColor,
                                     ),
                                   ),
                                   focusedBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(4),
+                                    borderRadius: BorderRadius.circular(12),
                                     borderSide: const BorderSide(
                                       color: Color(0xFFFFC107),
                                     ),
@@ -523,7 +609,7 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                                       Container(
                                         height: 24,
                                         width: 1,
-                                        color: Colors.grey.shade300,
+                                        color: borderColor,
                                         margin: const EdgeInsets.only(
                                           right: 8.0,
                                         ),
@@ -554,15 +640,15 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                                 value: _propertyType,
                                 decoration: InputDecoration(
                                   border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(4),
+                                    borderRadius: BorderRadius.circular(12),
                                     borderSide: BorderSide(
-                                      color: Colors.grey.shade300,
+                                      color: borderColor,
                                     ),
                                   ),
                                   enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(4),
+                                    borderRadius: BorderRadius.circular(12),
                                     borderSide: BorderSide(
-                                      color: Colors.grey.shade300,
+                                      color: borderColor,
                                     ),
                                   ),
                                   contentPadding: const EdgeInsets.symmetric(
@@ -589,6 +675,8 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                                         _propertyType == 'Studios' ||
                                         _propertyType == 'Zed Bine') {
                                       _purpose = 'Service';
+                                    } else if (_propertyType == 'Land for Sale') {
+                                      _purpose = 'Sale';
                                     } else if (_purpose == 'Service') {
                                       _purpose = 'Rent';
                                     }
@@ -611,15 +699,15 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                                 value: _purpose,
                                 decoration: InputDecoration(
                                   border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(4),
+                                    borderRadius: BorderRadius.circular(12),
                                     borderSide: BorderSide(
-                                      color: Colors.grey.shade300,
+                                      color: borderColor,
                                     ),
                                   ),
                                   enabledBorder: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(4),
+                                    borderRadius: BorderRadius.circular(12),
                                     borderSide: BorderSide(
-                                      color: Colors.grey.shade300,
+                                      color: borderColor,
                                     ),
                                   ),
                                   contentPadding: const EdgeInsets.symmetric(
@@ -661,12 +749,12 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                   maxLines: 4,
                   decoration: InputDecoration(
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(4),
-                      borderSide: BorderSide(color: Colors.grey.shade300),
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: borderColor),
                     ),
                     enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(4),
-                      borderSide: BorderSide(color: Colors.grey.shade300),
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: borderColor),
                     ),
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 12,
@@ -699,15 +787,15 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                               keyboardType: TextInputType.number,
                               decoration: InputDecoration(
                                 border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(4),
+                                  borderRadius: BorderRadius.circular(12),
                                   borderSide: BorderSide(
-                                    color: Colors.grey.shade300,
+                                    color: borderColor,
                                   ),
                                 ),
                                 enabledBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(4),
+                                  borderRadius: BorderRadius.circular(12),
                                   borderSide: BorderSide(
-                                    color: Colors.grey.shade300,
+                                    color: borderColor,
                                   ),
                                 ),
                                 contentPadding: const EdgeInsets.symmetric(
@@ -730,15 +818,15 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                               keyboardType: TextInputType.number,
                               decoration: InputDecoration(
                                 border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(4),
+                                  borderRadius: BorderRadius.circular(12),
                                   borderSide: BorderSide(
-                                    color: Colors.grey.shade300,
+                                    color: borderColor,
                                   ),
                                 ),
                                 enabledBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(4),
+                                  borderRadius: BorderRadius.circular(12),
                                   borderSide: BorderSide(
-                                    color: Colors.grey.shade300,
+                                    color: borderColor,
                                   ),
                                 ),
                                 contentPadding: const EdgeInsets.symmetric(
@@ -761,15 +849,15 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                               keyboardType: TextInputType.number,
                               decoration: InputDecoration(
                                 border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(4),
+                                  borderRadius: BorderRadius.circular(12),
                                   borderSide: BorderSide(
-                                    color: Colors.grey.shade300,
+                                    color: borderColor,
                                   ),
                                 ),
                                 enabledBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(4),
+                                  borderRadius: BorderRadius.circular(12),
                                   borderSide: BorderSide(
-                                    color: Colors.grey.shade300,
+                                    color: borderColor,
                                   ),
                                 ),
                                 contentPadding: const EdgeInsets.symmetric(
@@ -792,15 +880,15 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                               keyboardType: TextInputType.number,
                               decoration: InputDecoration(
                                 border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(4),
+                                  borderRadius: BorderRadius.circular(12),
                                   borderSide: BorderSide(
-                                    color: Colors.grey.shade300,
+                                    color: borderColor,
                                   ),
                                 ),
                                 enabledBorder: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(4),
+                                  borderRadius: BorderRadius.circular(12),
                                   borderSide: BorderSide(
-                                    color: Colors.grey.shade300,
+                                    color: borderColor,
                                   ),
                                 ),
                                 contentPadding: const EdgeInsets.symmetric(
@@ -990,15 +1078,15 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                             decoration: InputDecoration(
                               hintText: 'e.g. Lusaka',
                               border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(4),
+                                borderRadius: BorderRadius.circular(12),
                                 borderSide: BorderSide(
-                                  color: Colors.grey.shade300,
+                                  color: borderColor,
                                 ),
                               ),
                               enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(4),
+                                borderRadius: BorderRadius.circular(12),
                                 borderSide: BorderSide(
-                                  color: Colors.grey.shade300,
+                                  color: borderColor,
                                 ),
                               ),
                               contentPadding: const EdgeInsets.symmetric(
@@ -1023,15 +1111,15 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                             value: _selectedCountry,
                             decoration: InputDecoration(
                               border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(4),
+                                borderRadius: BorderRadius.circular(12),
                                 borderSide: BorderSide(
-                                  color: Colors.grey.shade300,
+                                  color: borderColor,
                                 ),
                               ),
                               enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(4),
+                                borderRadius: BorderRadius.circular(12),
                                 borderSide: BorderSide(
-                                  color: Colors.grey.shade300,
+                                  color: borderColor,
                                 ),
                               ),
                               contentPadding: const EdgeInsets.symmetric(
@@ -1067,12 +1155,12 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                   decoration: InputDecoration(
                     hintText: 'Specific Area, Street',
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(4),
-                      borderSide: BorderSide(color: Colors.grey.shade300),
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: borderColor),
                     ),
                     enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(4),
-                      borderSide: BorderSide(color: Colors.grey.shade300),
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: BorderSide(color: borderColor),
                     ),
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 12,
@@ -1096,11 +1184,11 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                     color: isDark
                         ? const Color(0xFF1E1E1E)
                         : Colors.grey.shade100,
-                    borderRadius: BorderRadius.circular(4),
+                    borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: borderColor),
                   ),
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
+                    borderRadius: BorderRadius.circular(12),
                     child: (!kIsWeb && (Platform.isAndroid || Platform.isIOS))
                         ? GoogleMap(
                             initialCameraPosition: CameraPosition(
@@ -1162,26 +1250,22 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                 ),
                 const SizedBox(height: 24),
 
-                _buildLabel('Amenities'),
-                TextFormField(
-                  readOnly: true,
-                  decoration: InputDecoration(
-                    hintText: 'e.g. WiFi, Parking, Pool, Gym (Comma separated)',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(4),
-                      borderSide: BorderSide(color: Colors.grey.shade300),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(4),
-                      borderSide: BorderSide(color: Colors.grey.shade300),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 12,
-                    ),
-                  ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    _buildLabel('Amenities'),
+                    if (_selectedAmenities.isNotEmpty)
+                      Text(
+                        '${_selectedAmenities.length} selected',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: secondaryTextColor,
+                        ),
+                      ),
+                  ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 4),
                 Wrap(
                   spacing: 8.0,
                   runSpacing: 8.0,
@@ -1193,10 +1277,11 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                         style: TextStyle(
                           color: isSelected
                               ? Colors.black87
-                              : (isDark
-                                    ? Colors.white70
-                                    : Colors.grey.shade700),
+                              : primaryTextColor,
                           fontSize: 13,
+                          fontWeight: isSelected
+                              ? FontWeight.w700
+                              : FontWeight.w500,
                         ),
                       ),
                       selected: isSelected,
@@ -1209,62 +1294,43 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                           }
                         });
                       },
-                      selectedColor: const Color(0xFFFFC107).withOpacity(0.3),
-                      backgroundColor: isDark
-                          ? const Color(0xFF2C2C2C)
-                          : Colors.grey.shade100,
+                      selectedColor: brandGold,
+                      backgroundColor: surfaceColor,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(20),
                         side: BorderSide(
-                          color: isSelected
-                              ? const Color(0xFFFFC107)
-                              : borderColor,
+                          color: isSelected ? brandGold : borderColor,
                         ),
                       ),
-                      checkmarkColor: const Color(0xFF5A3D31),
+                      checkmarkColor: Colors.black87,
                     );
                   }).toList(),
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 22),
 
                 _buildLabel('Video Tour URL (Optional)'),
                 TextFormField(
                   controller: _videoUrlController,
-                  decoration: InputDecoration(
+                  decoration: const InputDecoration(
                     hintText: 'https://youtube.com/...',
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(4),
-                      borderSide: BorderSide(color: Colors.grey.shade300),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(4),
-                      borderSide: BorderSide(color: Colors.grey.shade300),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 12,
-                    ),
+                    prefixIcon: Icon(Icons.link_rounded, size: 20),
                   ),
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 20),
               ],
             ),
           ),
         ),
       ),
+      ),
       bottomNavigationBar: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
         decoration: BoxDecoration(
           color: surfaceColor,
-          border: Border(
-            top: BorderSide(
-              color: isDark ? Colors.white12 : Colors.grey.shade200,
-            ),
-          ),
+          border: Border(top: BorderSide(color: borderColor)),
         ),
         child: SafeArea(
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.end,
             children: [
               OutlinedButton(
                 onPressed: () => Navigator.pop(context),
@@ -1272,35 +1338,40 @@ class _DealerAddPropertyScreenState extends State<DealerAddPropertyScreen> {
                   foregroundColor: primaryTextColor,
                   side: BorderSide(color: borderColor),
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 24,
-                    vertical: 16,
+                    horizontal: 20,
+                    vertical: 15,
                   ),
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(4),
+                    borderRadius: BorderRadius.circular(12),
                   ),
                 ),
-                child: const Text('Cancel'),
+                child: const Text(
+                  'Cancel',
+                  style: TextStyle(fontWeight: FontWeight.w600),
+                ),
               ),
-              const SizedBox(width: 16),
-              ElevatedButton(
-                onPressed: _saveAndContinue,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(
-                    0xFFFFC107,
-                  ), // Yellow theme from the image
-                  foregroundColor: Colors.black87,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 32,
-                    vertical: 16,
+              const SizedBox(width: 12),
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: _saveAndContinue,
+                  icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                  iconAlignment: IconAlignment.end,
+                  label: Text(
+                    _isEditing ? 'Next: Manage Media' : 'Next: Add Photos',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 15,
+                    ),
                   ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(4),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: brandGold,
+                    foregroundColor: Colors.black87,
+                    padding: const EdgeInsets.symmetric(vertical: 15),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    elevation: 0,
                   ),
-                  elevation: 0,
-                ),
-                child: Text(
-                  _isEditing ? 'Update & Manage Images' : 'Save & Continue',
-                  style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
               ),
             ],

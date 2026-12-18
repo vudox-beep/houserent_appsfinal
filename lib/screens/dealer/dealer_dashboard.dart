@@ -1,6 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../services/session_storage.dart';
+import '../../services/session_guard.dart';
 import 'dealer_properties_screen.dart';
 import 'dealer_leads_screen.dart';
 import 'dealer_subscription_screen.dart';
@@ -14,7 +19,9 @@ import '../../services/api_service.dart';
 import '../../services/firebase_messaging_service.dart';
 import '../../utils/app_error.dart';
 import '../../widgets/skeleton_loader.dart';
+import '../../widgets/two_factor_prompt_sheet.dart';
 import '../notifications_screen.dart';
+import '../rental_leases_screen.dart';
 
 class DealerDashboard extends StatefulWidget {
   const DealerDashboard({super.key});
@@ -33,15 +40,150 @@ class _DealerDashboardState extends State<DealerDashboard> {
   int _unreadNotifications = 0;
   int _unreadLeads = 0;
   String _accountRole = 'dealer';
+  String? _connectionError;
+  bool _offlineDialogShown = false;
 
   @override
   void initState() {
     super.initState();
+    _checkSession();
     _loadDashboardData();
     _loadUnreadData();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        TwoFactorPromptSheet.maybeShow(context, isDealer: true);
+      }
+    });
+  }
+
+  Future<void> _checkSession() async {
+    final token = await SessionStorage.getToken();
+    if (token.isEmpty || SessionGuard.isJwtExpired(token)) {
+      await SessionGuard.handleSessionExpired();
+      if (mounted) {
+        context.go('/login?reason=session_expired');
+      }
+    }
+  }
+
+  Future<bool> _handleExpiredSessionError(Object error) async {
+    final token = await SessionStorage.getToken();
+    final expired = token.isEmpty || SessionGuard.isJwtExpired(token);
+    final authFailure = SessionGuard.looksLikeAuthFailure(error: error) ||
+        AppError.userMessage(error) == SessionGuard.sessionExpiredMessage;
+    if (!expired && !authFailure) return false;
+
+    await SessionGuard.handleSessionExpired();
+    if (mounted) context.go('/login?reason=session_expired');
+    return true;
+  }
+
+  Future<void> _logoutAfterStatusCheckFailure() async {
+    await SessionStorage.clearSession(logLogout: false);
+    if (mounted) context.go('/login');
+  }
+
+  void _showConnectionLostPopup(String message) {
+    if (!mounted || _offlineDialogShown) return;
+    _offlineDialogShown = true;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dialogContext) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Row(
+          children: [
+            Icon(Icons.wifi_off_rounded, color: Colors.orange),
+            SizedBox(width: 10),
+            Expanded(child: Text('Connection Lost')),
+          ],
+        ),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Close'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              if (!mounted) return;
+              setState(() {
+                _isLoading = true;
+                _connectionError = null;
+                _offlineDialogShown = false;
+              });
+              _loadDashboardData();
+              _loadUnreadData();
+            },
+            icon: const Icon(Icons.refresh, size: 18),
+            label: const Text('Retry'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildConnectionLostPanel({
+    required Color primaryTextColor,
+    required Color secondaryTextColor,
+  }) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.wifi_off_rounded, size: 72, color: Colors.orange),
+              const SizedBox(height: 16),
+              Text(
+                'Connection Lost',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.bold,
+                  color: primaryTextColor,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                _connectionError ??
+                    'Unable to reach the server. Please check your internet connection and try again.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: secondaryTextColor, fontSize: 15),
+              ),
+              const SizedBox(height: 24),
+              ElevatedButton.icon(
+                onPressed: () {
+                  setState(() {
+                    _isLoading = true;
+                    _connectionError = null;
+                    _offlineDialogShown = false;
+                  });
+                  _loadDashboardData();
+                  _loadUnreadData();
+                },
+                icon: const Icon(Icons.refresh),
+                label: const Text('Retry Connection'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _loadDashboardData() async {
+    final token = await SessionStorage.getToken();
+    if (token.isEmpty || SessionGuard.isJwtExpired(token)) {
+      await SessionGuard.handleSessionExpired();
+      if (mounted) {
+        context.go('/login?reason=session_expired');
+      }
+      return;
+    }
     try {
       final profile = await ApiService.getProfile();
       final userId = profile['id']?.toString() ?? '';
@@ -50,10 +192,48 @@ class _DealerDashboardState extends State<DealerDashboard> {
       await prefs.setString('role', role);
 
       Map<String, dynamic>? statusData;
-      if (userId.isNotEmpty) {
-        try {
-          statusData = await ApiService.checkPanelStatus(userId);
-        } catch (_) {}
+      if (userId.isEmpty) {
+        await _logoutAfterStatusCheckFailure();
+        return;
+      }
+      try {
+        statusData = await ApiService.checkPanelStatus(userId);
+      } catch (e) {
+        if (await _handleExpiredSessionError(e)) return;
+        if (AppError.isNetworkError(e)) {
+          final msg = AppError.userMessage(
+            e,
+            fallback: 'No internet connection. Please check your network and try again.',
+          );
+          if (mounted) {
+            setState(() {
+              _profile = profile;
+              _accountRole = role;
+              _connectionError = msg;
+              _isLoading = false;
+            });
+            _showConnectionLostPopup(msg);
+          }
+          return;
+        }
+        await _logoutAfterStatusCheckFailure();
+        return;
+      }
+      // Some status endpoints return HTTP 200 with an error object. Treat that
+      // as a failed session/status check instead of falling through to the
+      // profile fallback, which can incorrectly show identity upload.
+      final statusResult = (statusData['status'] ?? '').toString().toLowerCase();
+      final statusFailed = statusResult == 'error' ||
+          statusResult == 'failed' ||
+          statusData['success'] == false;
+      if (statusFailed) {
+        if (SessionGuard.looksLikeAuthFailure(body: jsonEncode(statusData))) {
+          await SessionGuard.handleSessionExpired();
+          if (mounted) context.go('/login?reason=session_expired');
+        } else {
+          await _logoutAfterStatusCheckFailure();
+        }
+        return;
       }
 
       // Private company must complete details before using the panel.
@@ -75,7 +255,9 @@ class _DealerDashboardState extends State<DealerDashboard> {
       Map<String, dynamic>? tenantData;
       try {
         tenantData = await ApiService.fetchDealerTenantsAndActivity();
-      } catch (_) {}
+      } catch (e) {
+        if (await _handleExpiredSessionError(e)) return;
+      }
 
       List<dynamic> properties = [];
       int calculatedTotalViews = 0;
@@ -86,12 +268,16 @@ class _DealerDashboardState extends State<DealerDashboard> {
           calculatedTotalViews +=
               (int.tryParse(prop['views']?.toString() ?? '0') ?? 0);
         }
-      } catch (_) {}
+      } catch (e) {
+        if (await _handleExpiredSessionError(e)) return;
+      }
 
       Map<String, dynamic>? subscription;
       try {
         subscription = await ApiService.fetchDealerSubscription();
-      } catch (_) {}
+      } catch (e) {
+        if (await _handleExpiredSessionError(e)) return;
+      }
 
       List<dynamic> parsedRecentPayments = [];
       try {
@@ -110,7 +296,7 @@ class _DealerDashboardState extends State<DealerDashboard> {
               .toList();
         }
       } catch (e) {
-        // suppressed
+        if (await _handleExpiredSessionError(e)) return;
       }
 
       if (mounted) {
@@ -136,24 +322,23 @@ class _DealerDashboardState extends State<DealerDashboard> {
             _dealerStatus!['subscription_fee'] = statusData['subscription_fee'];
           }
 
+          _connectionError = null;
+          _offlineDialogShown = false;
           _isLoading = false;
         });
       }
     } catch (e) {
+      if (await _handleExpiredSessionError(e)) return;
+      final msg = AppError.userMessage(
+        e,
+        fallback: 'No internet connection. Please check your network and try again.',
+      );
       if (mounted) {
         setState(() {
+          _connectionError = msg;
           _isLoading = false;
         });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              AppError.userMessage(
-                e,
-                fallback: 'Failed to load dashboard data.',
-              ),
-            ),
-          ),
-        );
+        _showConnectionLostPopup(msg);
       }
     }
   }
@@ -175,14 +360,14 @@ class _DealerDashboardState extends State<DealerDashboard> {
           _unreadLeads = leadsCount;
         });
       }
-    } catch (_) {}
+    } catch (e) {
+      await _handleExpiredSessionError(e);
+    }
   }
 
   Future<void> _logout() async {
     await FirebaseMessagingService.unregisterCurrentDevice();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('token');
-    await prefs.remove('role');
+    await SessionStorage.clearSession();
     if (mounted) {
       context.go('/login');
     }
@@ -202,206 +387,479 @@ class _DealerDashboardState extends State<DealerDashboard> {
       isSubActive = _subscription!['subscription_status'] == 'active';
     }
 
+    final onAlerts = _selectedIndex == 7;
     return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF121212) : Colors.grey.shade50,
-      appBar: AppBar(
-        title: Row(
-          children: [
-            Flexible(
-              child: Text(
-                _accountRole == 'agent'
-                    ? 'Agent Dashboard'
-                    : _accountRole == 'company'
-                        ? 'Company Dashboard'
-                        : 'Dealer Dashboard',
-                style: const TextStyle(fontWeight: FontWeight.bold),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            const SizedBox(width: 12),
-            if (!compactTopBar &&
-                !_isLoading &&
-                (_dealerStatus != null || _subscription != null))
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: isSubActive
-                      ? Colors.green.shade100
-                      : Colors.red.shade100,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  isSubActive ? 'Active Plan' : 'Expired/Inactive',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: isSubActive
-                        ? Colors.green.shade800
-                        : Colors.red.shade800,
+      backgroundColor: isDark ? const Color(0xFF141210) : const Color(0xFFF6F4F1),
+      // Alerts tab provides its own logo AppBar.
+      appBar: onAlerts
+          ? null
+          : AppBar(
+              elevation: 0,
+              title: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      _accountRole == 'agent'
+                          ? 'Agent Hub'
+                          : _accountRole == 'company'
+                              ? 'Company Hub'
+                              : 'Dealer Hub',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 19,
+                        letterSpacing: -0.2,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  const SizedBox(width: 10),
+                  if (!_isLoading &&
+                      (_dealerStatus != null || _subscription != null))
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 3.5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isSubActive
+                            ? Colors.greenAccent.withValues(alpha: 0.18)
+                            : Colors.redAccent.withValues(alpha: 0.22),
+                        borderRadius: BorderRadius.circular(99),
+                        border: Border.all(
+                          color: isSubActive
+                              ? Colors.greenAccent.withValues(alpha: 0.55)
+                              : Colors.redAccent.withValues(alpha: 0.55),
+                        ),
+                      ),
+                      child: Text(
+                        isSubActive ? 'Active' : 'Inactive',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: isSubActive
+                              ? Colors.greenAccent
+                              : Colors.red.shade100,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                ],
+              ),
+              backgroundColor: isDark
+                  ? const Color(0xFF1C1917)
+                  : const Color(0xFF5A3D31),
+              foregroundColor: Colors.white,
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.refresh),
+                  onPressed: () {
+                    setState(() {
+                      _isLoading = true;
+                    });
+                    _loadDashboardData();
+                    _loadUnreadData();
+                  },
+                  tooltip: 'Refresh Dashboard',
                 ),
-              ),
-          ],
-        ),
-        backgroundColor: const Color(0xFF5A3D31),
-        foregroundColor: Colors.white,
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.refresh),
-            onPressed: () {
-              setState(() {
-                _isLoading = true;
-              });
-              _loadDashboardData();
-              _loadUnreadData();
-            },
-            tooltip: 'Refresh Dashboard',
-          ),
-          if (!compactTopBar)
-            TextButton.icon(
-              icon: const Icon(Icons.home, color: Colors.white),
-              label: const Text('Home', style: TextStyle(color: Colors.white)),
-              onPressed: () => context.go('/home'),
-            ),
-          // 🔔 Notification bell with unread badge
-          Padding(
-            padding: const EdgeInsets.only(right: 8.0),
-            child: Badge(
-              label: Text('$_unreadNotifications'),
-              isLabelVisible: _unreadNotifications > 0,
-              offset: const Offset(-4, 4),
-              child: IconButton(
-                icon: const Icon(Icons.notifications_outlined),
-                tooltip: 'Notifications',
-                onPressed: () => setState(() => _selectedIndex = 7),
-              ),
-            ),
-          ),
-          if (compactTopBar)
-            PopupMenuButton<String>(
-              tooltip: 'More actions',
-              onSelected: (value) async {
-                if (value == 'home') {
-                  context.go('/home');
-                } else if (value == 'logout') {
-                  await _logout();
-                }
-              },
-              itemBuilder: (context) => const [
-                PopupMenuItem(
-                  value: 'home',
-                  child: ListTile(
-                    leading: Icon(Icons.home_outlined),
-                    title: Text('Home'),
-                    contentPadding: EdgeInsets.zero,
+                if (!compactTopBar)
+                  TextButton.icon(
+                    icon: const Icon(Icons.home, color: Colors.white),
+                    label: const Text(
+                      'Home',
+                      style: TextStyle(color: Colors.white),
+                    ),
+                    onPressed: () => context.go('/home'),
                   ),
-                ),
-                PopupMenuItem(
-                  value: 'logout',
-                  child: ListTile(
-                    leading: Icon(Icons.logout),
-                    title: Text('Log out'),
-                    contentPadding: EdgeInsets.zero,
+                Padding(
+                  padding: const EdgeInsets.only(right: 8.0),
+                  child: Badge(
+                    label: Text('$_unreadNotifications'),
+                    isLabelVisible: _unreadNotifications > 0,
+                    offset: const Offset(-4, 4),
+                    child: IconButton(
+                      icon: const Icon(Icons.notifications_outlined),
+                      tooltip: 'Notifications',
+                      onPressed: () => setState(() => _selectedIndex = 7),
+                    ),
                   ),
                 ),
+                if (compactTopBar)
+                  PopupMenuButton<String>(
+                    tooltip: 'More actions',
+                    onSelected: (value) async {
+                      if (value == 'home') {
+                        context.go('/home');
+                      } else if (value == 'logout') {
+                        await _logout();
+                      }
+                    },
+                    itemBuilder: (context) => const [
+                      PopupMenuItem(
+                        value: 'home',
+                        child: ListTile(
+                          leading: Icon(Icons.home_outlined),
+                          title: Text('Home'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'logout',
+                        child: ListTile(
+                          leading: Icon(Icons.logout),
+                          title: Text('Log out'),
+                          contentPadding: EdgeInsets.zero,
+                        ),
+                      ),
+                    ],
+                  )
+                else
+                  IconButton(
+                    icon: const Icon(Icons.logout),
+                    tooltip: 'Log out',
+                    onPressed: _logout,
+                  ),
               ],
-            )
-          else
-            IconButton(
-              icon: const Icon(Icons.logout),
-              tooltip: 'Log out',
-              onPressed: _logout,
             ),
-        ],
-      ),
       body: Column(
         children: [
           if (_isIdentityPending()) _buildIdentityPendingBanner(),
           Expanded(child: _buildMainContent()),
         ],
       ),
-      bottomNavigationBar: BottomNavigationBar(
-        backgroundColor: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-        selectedItemColor: const Color(0xFFFFC107),
-        unselectedItemColor: isDark ? Colors.white60 : Colors.grey.shade700,
-        items: <BottomNavigationBarItem>[
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.dashboard_outlined),
-            activeIcon: Icon(Icons.dashboard),
-            label: 'Overview',
-          ),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.list_alt),
-            activeIcon: Icon(Icons.list),
-            label: 'Properties',
-          ),
-          BottomNavigationBarItem(
-            icon: Badge(
-              label: Text('$_unreadLeads'),
-              isLabelVisible: _unreadLeads > 0,
-              child: const Icon(Icons.message_outlined),
-            ),
-            activeIcon: Badge(
-              label: Text('$_unreadLeads'),
-              isLabelVisible: _unreadLeads > 0,
-              child: const Icon(Icons.message),
-            ),
-            label: 'Inquiries',
-          ),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.payment_outlined),
-            activeIcon: Icon(Icons.payment),
-            label: 'History',
-          ),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.star_outline),
-            activeIcon: Icon(Icons.star),
-            label: 'Subscription',
-          ),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.people_outline),
-            activeIcon: Icon(Icons.people),
-            label: 'Tenants',
-          ),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.person_outline),
-            activeIcon: Icon(Icons.person),
-            label: 'Profile',
-          ),
-          const BottomNavigationBarItem(
-            icon: Icon(Icons.group_add_outlined),
-            activeIcon: Icon(Icons.group_add),
-            label: 'Referral',
-          ),
-          if (_accountRole == 'agent')
-            const BottomNavigationBarItem(
-              icon: Icon(Icons.forum_outlined),
-              activeIcon: Icon(Icons.forum),
-              label: 'Hunt chat',
-            ),
-        ],
-        currentIndex: _getBottomNavIndex(),
-        onTap: (index) {
-          setState(() {
-            if (index == 0) _selectedIndex = 0; // Overview
-            if (index == 1) _selectedIndex = 1; // Properties
-            if (index == 2) _selectedIndex = 2; // Inquiries
-            if (index == 3) _selectedIndex = 6; // Payment History
-            if (index == 4) _selectedIndex = 3; // Subscription
-            if (index == 5) _selectedIndex = 5; // Tenants
-            if (index == 6) _selectedIndex = 4; // Profile
-            if (index == 7) _selectedIndex = 8; // Referral
-            if (index == 8 && _accountRole == 'agent') {
-              _selectedIndex = 9; // House-hunt chat
-            }
-          });
-        },
-        type: BottomNavigationBarType.fixed,
-        elevation: 16.0,
+      bottomNavigationBar: _buildModernDealerBottomBar(context),
+    );
+  }
+
+  Widget _buildModernDealerBottomBar(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    const brandBrown = Color(0xFF5A3D31);
+    const brandGold = Color(0xFFFFC107);
+    final activeColor = isDark ? brandGold : brandBrown;
+    final inactiveColor = isDark ? Colors.white54 : Colors.black45;
+    final barSurface = isDark ? const Color(0xFF1A1715) : Colors.white;
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : Colors.black.withValues(alpha: 0.06);
+
+    final bool isMoreSelected =
+        _selectedIndex == 3 ||
+        _selectedIndex == 4 ||
+        _selectedIndex == 6 ||
+        _selectedIndex == 7 ||
+        _selectedIndex == 8 ||
+        _selectedIndex == 9;
+
+    final primaryItems = <({
+      IconData icon,
+      IconData activeIcon,
+      String label,
+      bool selected,
+      int badgeCount,
+      VoidCallback onTap,
+    })>[
+      (
+        icon: Icons.grid_view_outlined,
+        activeIcon: Icons.grid_view_rounded,
+        label: 'Home',
+        selected: _selectedIndex == 0,
+        badgeCount: 0,
+        onTap: () => setState(() => _selectedIndex = 0),
       ),
+      (
+        icon: Icons.home_work_outlined,
+        activeIcon: Icons.home_work_rounded,
+        label: 'Listings',
+        selected: _selectedIndex == 1,
+        badgeCount: 0,
+        onTap: () => setState(() => _selectedIndex = 1),
+      ),
+      (
+        icon: Icons.chat_bubble_outline_rounded,
+        activeIcon: Icons.chat_bubble_rounded,
+        label: 'Leads',
+        selected: _selectedIndex == 2,
+        badgeCount: _unreadLeads,
+        onTap: () => setState(() => _selectedIndex = 2),
+      ),
+      (
+        icon: Icons.people_outline_rounded,
+        activeIcon: Icons.people_rounded,
+        label: 'Tenants',
+        selected: _selectedIndex == 5,
+        badgeCount: 0,
+        onTap: () => setState(() => _selectedIndex = 5),
+      ),
+      (
+        icon: Icons.apps_outlined,
+        activeIcon: Icons.apps_rounded,
+        label: 'More',
+        selected: isMoreSelected,
+        badgeCount: _unreadNotifications,
+        onTap: () => _showMoreToolsSheet(context),
+      ),
+    ];
+
+    return Container(
+      decoration: BoxDecoration(
+        color: barSurface,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+        border: Border(top: BorderSide(color: borderColor, width: 1)),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
+            blurRadius: 18,
+            offset: const Offset(0, -4),
+          ),
+        ],
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+          child: Row(
+            children: primaryItems.map((item) {
+              final iconWidget = Icon(
+                item.selected ? item.activeIcon : item.icon,
+                size: item.selected ? 23 : 21,
+                color: item.selected ? activeColor : inactiveColor,
+              );
+              return Expanded(
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    item.onTap();
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOut,
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 7,
+                      horizontal: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: item.selected
+                          ? activeColor.withValues(alpha: isDark ? 0.16 : 0.10)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        item.badgeCount > 0
+                            ? Badge(
+                                label: Text(
+                                  item.badgeCount > 99
+                                      ? '99+'
+                                      : '${item.badgeCount}',
+                                  style: const TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                                backgroundColor: Colors.redAccent,
+                                child: iconWidget,
+                              )
+                            : iconWidget,
+                        const SizedBox(height: 3),
+                        Text(
+                          item.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: item.selected
+                                ? FontWeight.w800
+                                : FontWeight.w500,
+                            color: item.selected ? activeColor : inactiveColor,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showMoreToolsSheet(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    const brandBrown = Color(0xFF5A3D31);
+    const brandGold = Color(0xFFFFC107);
+    final surface = isDark ? const Color(0xFF1D1A18) : Colors.white;
+    final tileBg = isDark
+        ? Colors.white.withValues(alpha: 0.05)
+        : const Color(0xFFF7F5F2);
+
+    final tools = <({
+      IconData icon,
+      String label,
+      Color color,
+      bool active,
+      VoidCallback onTap,
+    })>[
+      if (_accountRole == 'agent' ||
+          _accountRole == 'dealer' ||
+          _accountRole == 'company')
+        (
+          icon: Icons.forum_rounded,
+          label: 'Hunt Chat',
+          color: const Color(0xFF5A3D31),
+          active: _selectedIndex == 9,
+          onTap: () => setState(() => _selectedIndex = 9),
+        ),
+      (
+        icon: Icons.workspace_premium_rounded,
+        label: 'Subscription',
+        color: const Color(0xFFD97706),
+        active: _selectedIndex == 3,
+        onTap: () => setState(() => _selectedIndex = 3),
+      ),
+      (
+        icon: Icons.receipt_long_rounded,
+        label: 'Payments',
+        color: Colors.teal,
+        active: _selectedIndex == 6,
+        onTap: () => setState(() => _selectedIndex = 6),
+      ),
+      (
+        icon: Icons.group_add_rounded,
+        label: 'Referrals',
+        color: Colors.indigo,
+        active: _selectedIndex == 8,
+        onTap: () => setState(() => _selectedIndex = 8),
+      ),
+      (
+        icon: Icons.person_rounded,
+        label: 'Profile',
+        color: Colors.blueGrey,
+        active: _selectedIndex == 4,
+        onTap: () => setState(() => _selectedIndex = 4),
+      ),
+      (
+        icon: Icons.notifications_rounded,
+        label: 'Alerts',
+        color: Colors.redAccent,
+        active: _selectedIndex == 7,
+        onTap: () => setState(() => _selectedIndex = 7),
+      ),
+    ];
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) {
+        return Container(
+          decoration: BoxDecoration(
+            color: surface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+          ),
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 42,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Colors.grey.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'Dealer Tools',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  GridView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: tools.length,
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 3,
+                      mainAxisSpacing: 10,
+                      crossAxisSpacing: 10,
+                      childAspectRatio: 1.08,
+                    ),
+                    itemBuilder: (_, idx) {
+                      final t = tools[idx];
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(16),
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          Navigator.of(sheetCtx).pop();
+                          t.onTap();
+                        },
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: t.active
+                                ? (isDark ? brandGold : brandBrown)
+                                    .withValues(alpha: 0.14)
+                                : tileBg,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: t.active
+                                  ? (isDark ? brandGold : brandBrown)
+                                  : Colors.transparent,
+                              width: 1.4,
+                            ),
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: t.color.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Icon(
+                                  t.icon,
+                                  color: isDark && t.color == brandBrown
+                                      ? brandGold
+                                      : t.color,
+                                  size: 22,
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Text(
+                                t.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -424,7 +882,11 @@ class _DealerDashboardState extends State<DealerDashboard> {
       case 8:
         return 7; // Referral
       case 9:
-        return _accountRole == 'agent' ? 8 : 0; // Hunt chat
+        return (_accountRole == 'agent' ||
+                _accountRole == 'dealer' ||
+                _accountRole == 'company')
+            ? 8
+            : 0; // Hunt chat
       default:
         return 0;
     }
@@ -817,6 +1279,13 @@ class _DealerDashboardState extends State<DealerDashboard> {
     final primaryTextColor = isDark ? Colors.white : Colors.black87;
     final secondaryTextColor = isDark ? Colors.white70 : Colors.black54;
 
+    if (_connectionError != null || (_profile == null && _dealerStatus == null)) {
+      return _buildConnectionLostPanel(
+        primaryTextColor: primaryTextColor,
+        secondaryTextColor: secondaryTextColor,
+      );
+    }
+
     // First we check the dealer status API for the advanced status
     // If not available, fallback to profile logic
     String identityStatus = 'verified';
@@ -1060,7 +1529,7 @@ class _DealerDashboardState extends State<DealerDashboard> {
       case 6:
         return const DealerPaymentHistoryScreen();
       case 7:
-        return const NotificationsScreen();
+        return const NotificationsScreen(embedded: true);
       case 8:
         return const DealerReferralScreen();
       case 9:
@@ -1142,84 +1611,203 @@ class _DealerDashboardState extends State<DealerDashboard> {
         await _loadUnreadData();
       },
       child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+        padding: const EdgeInsets.fromLTRB(16, 18, 16, 28),
         children: [
+          // Executive Dealer Hero Card
           Container(
             width: double.infinity,
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
               gradient: const LinearGradient(
-                colors: [Color(0xFF5A3D31), Color(0xFF8A6554)],
+                colors: [
+                  Color(0xFF3E261C),
+                  Color(0xFF5A3D31),
+                  Color(0xFF7B5748),
+                ],
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
               ),
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(22),
+              boxShadow: [
+                BoxShadow(
+                  color: brown.withValues(alpha: 0.25),
+                  blurRadius: 18,
+                  offset: const Offset(0, 8),
+                ),
+              ],
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
                   children: [
-                    Expanded(
-                      child: Text(
-                        'Welcome back,\n$userName',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 24,
-                          fontWeight: FontWeight.w900,
-                          height: 1.2,
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: gold.withValues(alpha: 0.18),
+                        border: Border.all(
+                          color: gold.withValues(alpha: 0.75),
+                          width: 1.8,
                         ),
+                      ),
+                      alignment: Alignment.center,
+                      child: Text(
+                        userName.toString().trim().isNotEmpty
+                            ? userName.toString().trim()[0].toUpperCase()
+                            : 'D',
+                        style: const TextStyle(
+                          color: gold,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Welcome back',
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.75),
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            userName.toString(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 20,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
+                        horizontal: 11,
+                        vertical: 5,
                       ),
                       decoration: BoxDecoration(
                         color: gold.withValues(alpha: 0.22),
-                        borderRadius: BorderRadius.circular(20),
+                        borderRadius: BorderRadius.circular(99),
                         border: Border.all(color: gold.withValues(alpha: 0.7)),
                       ),
-                      child: Text(
-                        isSubActive ? 'PRO' : 'TRIAL',
-                        style: const TextStyle(
-                          color: gold,
-                          fontWeight: FontWeight.w900,
-                          fontSize: 12,
-                          letterSpacing: 0.4,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.verified_rounded,
+                            size: 13,
+                            color: gold,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            isSubActive ? 'PRO' : 'TRIAL',
+                            style: const TextStyle(
+                              color: gold,
+                              fontWeight: FontWeight.w900,
+                              fontSize: 11,
+                              letterSpacing: 0.4,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 14),
-                Text(
-                  planName,
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.9),
-                    fontWeight: FontWeight.w700,
-                    fontSize: 14,
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
                   ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Valid until $expiryDate',
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.75),
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.12),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'CURRENT PLAN',
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.65),
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.6,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              planName,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13.5,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        width: 1,
+                        height: 26,
+                        color: Colors.white.withValues(alpha: 0.18),
+                      ),
+                      const SizedBox(width: 14),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            'VALID UNTIL',
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.65),
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            expiryDate,
+                            style: const TextStyle(
+                              color: gold,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 14),
+          // Primary CTA: Add Property
           SizedBox(
             width: double.infinity,
             height: 52,
             child: FilledButton.icon(
               onPressed: () async {
+                HapticFeedback.selectionClick();
                 final updated = await Navigator.push(
                   context,
                   MaterialPageRoute(
@@ -1231,12 +1819,12 @@ class _DealerDashboardState extends State<DealerDashboard> {
                   await _loadDashboardData();
                 }
               },
-              icon: const Icon(Icons.add_home_work_outlined),
+              icon: const Icon(Icons.add_home_work_rounded, size: 21),
               label: const Text(
-                'Upload property',
+                'Upload New Property',
                 style: TextStyle(
-                  fontWeight: FontWeight.w900,
-                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 15.5,
                 ),
               ),
               style: FilledButton.styleFrom(
@@ -1244,7 +1832,124 @@ class _DealerDashboardState extends State<DealerDashboard> {
                 foregroundColor: Colors.black87,
                 elevation: 0,
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          // Quick Actions Strip
+          Row(
+            children: [
+              _quickActionPill(
+                icon: Icons.forum_rounded,
+                label: 'Hunt Chat',
+                color: brown,
+                isDark: isDark,
+                cardBg: cardBg,
+                border: border,
+                onTap: () => setState(() => _selectedIndex = 9),
+              ),
+              const SizedBox(width: 8),
+              _quickActionPill(
+                icon: Icons.workspace_premium_rounded,
+                label: 'Plan',
+                color: const Color(0xFFD97706),
+                isDark: isDark,
+                cardBg: cardBg,
+                border: border,
+                onTap: () => setState(() => _selectedIndex = 3),
+              ),
+              const SizedBox(width: 8),
+              _quickActionPill(
+                icon: Icons.group_add_rounded,
+                label: 'Referrals',
+                color: Colors.indigo,
+                isDark: isDark,
+                cardBg: cardBg,
+                border: border,
+                onTap: () => setState(() => _selectedIndex = 8),
+              ),
+              const SizedBox(width: 8),
+              _quickActionPill(
+                icon: Icons.person_rounded,
+                label: 'Profile',
+                color: Colors.teal,
+                isDark: isDark,
+                cardBg: cardBg,
+                border: border,
+                onTap: () => setState(() => _selectedIndex = 4),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          // Digital Rental Agreements Quick Card
+          Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const RentalLeasesScreen(isDealer: true),
+                  ),
+                );
+              },
+              borderRadius: BorderRadius.circular(16),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  color: cardBg,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: border),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: (isDark ? gold : brown).withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        Icons.description_rounded,
+                        color: isDark ? gold : brown,
+                        size: 21,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Digital Rental Leases',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 14.5,
+                              color: isDark ? Colors.white : Colors.black87,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Generate, sign, and track tenant agreements',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: isDark ? Colors.white60 : Colors.black54,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      Icons.arrow_forward_ios_rounded,
+                      size: 15,
+                      color: isDark ? gold : brown,
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -1538,6 +2243,61 @@ class _DealerDashboardState extends State<DealerDashboard> {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _quickActionPill({
+    required IconData icon,
+    required String label,
+    required Color color,
+    required bool isDark,
+    required Color cardBg,
+    required Color border,
+    required VoidCallback onTap,
+  }) {
+    const brandGold = Color(0xFFFFC107);
+    const brandBrown = Color(0xFF5A3D31);
+    final iconFg = isDark && color == brandBrown ? brandGold : color;
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 6),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: border),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: iconFg.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, size: 19, color: iconFg),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: isDark ? Colors.white : const Color(0xFF1A140F),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

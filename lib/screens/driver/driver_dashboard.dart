@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../services/firebase_messaging_service.dart';
+import '../../services/session_storage.dart';
 import '../../services/google_routes.dart';
 import '../../services/moving_marketplace_service.dart';
 import '../../services/moving_trip_notifier.dart';
@@ -50,6 +51,7 @@ class _DriverDashboardState extends State<DriverDashboard>
   bool _busy = false;
   String? _error;
   String _driverName = 'Driver';
+
   /// e.g. "2 tok K20 · 3 tok K50 · 5 tok K89" from token API.
   String _tokenPriceHint = '2 tok K20 · 3 tok K50 · 5 tok K89';
   LatLng _driverLatLng = _fallback;
@@ -163,8 +165,9 @@ class _DriverDashboardState extends State<DriverDashboard>
         return;
       }
       try {
-        final b =
-            await MovingMarketplaceService.getBooking(_waitingPriceBookingId!);
+        final b = await MovingMarketplaceService.getBooking(
+          _waitingPriceBookingId!,
+        );
         final a = double.tryParse('${b['agreed_amount']}');
         if (a != null && (a - amount).abs() < 0.5) {
           _finishPriceWait(accepted: true);
@@ -243,32 +246,31 @@ class _DriverDashboardState extends State<DriverDashboard>
   void _startGpsStream() {
     if (kIsWeb) return;
     _posSub?.cancel();
-    _posSub = Geolocator.getPositionStream(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 18,
-      ),
-    ).listen(
-      (pos) {
-        if (!mounted) return;
-        _driverLatLng = LatLng(pos.latitude, pos.longitude);
-        _hasGps = true;
-        if (pos.heading >= 0) _heading = pos.heading;
-        // Debounce marker rebuilds — avoid jank / crashes on rapid GPS ticks.
-        // Live rides: slower updates so taps/pans don't fight the map platform view.
-        final live = _selectedBooking != null && _canNavigate(_selectedBooking!);
-        _gpsRebuildTimer?.cancel();
-        _gpsRebuildTimer = Timer(
-          Duration(milliseconds: live ? 1400 : 450),
-          () {
-            if (!mounted || _tab != 1) return;
-            _rebuildMapOverlays(light: true);
-            if (_follow3D) _chaseCamera(animate: false);
-          },
-        );
-      },
-      onError: (_) {},
-    );
+    _posSub =
+        Geolocator.getPositionStream(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            distanceFilter: 18,
+          ),
+        ).listen((pos) {
+          if (!mounted) return;
+          _driverLatLng = LatLng(pos.latitude, pos.longitude);
+          _hasGps = true;
+          if (pos.heading >= 0) _heading = pos.heading;
+          // Debounce marker rebuilds — avoid jank / crashes on rapid GPS ticks.
+          // Live rides: slower updates so taps/pans don't fight the map platform view.
+          final live =
+              _selectedBooking != null && _canNavigate(_selectedBooking!);
+          _gpsRebuildTimer?.cancel();
+          _gpsRebuildTimer = Timer(
+            Duration(milliseconds: live ? 1400 : 450),
+            () {
+              if (!mounted || _tab != 1) return;
+              _rebuildMapOverlays(light: true);
+              if (_follow3D) _chaseCamera(animate: false);
+            },
+          );
+        }, onError: (_) {});
   }
 
   /// Uber-style 3D chase cam: tilted, zoomed in, rotated to the direction
@@ -351,15 +353,24 @@ class _DriverDashboardState extends State<DriverDashboard>
       ),
       textDirection: TextDirection.ltr,
     )..layout();
-    tp.paint(canvas, Offset(center.dx - tp.width / 2, center.dy - tp.height / 2));
+    tp.paint(
+      canvas,
+      Offset(center.dx - tp.width / 2, center.dy - tp.height / 2),
+    );
 
-    final image = await recorder.endRecording().toImage(size.toInt(), size.toInt());
+    final image = await recorder.endRecording().toImage(
+      size.toInt(),
+      size.toInt(),
+    );
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
     return BitmapDescriptor.bytes(bytes!.buffer.asUint8List());
   }
 
   /// Uber-style price tag pin (dark pill with the fare + pointer tail).
-  Future<BitmapDescriptor> _pricePinFor(String label, {bool selected = false}) async {
+  Future<BitmapDescriptor> _pricePinFor(
+    String label, {
+    bool selected = false,
+  }) async {
     final key = '$label|$selected';
     final cached = _pricePins[key];
     if (cached != null) return cached;
@@ -413,8 +424,7 @@ class _DriverDashboardState extends State<DriverDashboard>
 
     tp.paint(canvas, Offset((w - tp.width) / 2, 4 + (pillH - tp.height) / 2));
 
-    final image =
-        await recorder.endRecording().toImage(w.ceil(), h.ceil());
+    final image = await recorder.endRecording().toImage(w.ceil(), h.ceil());
     final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
     final pin = BitmapDescriptor.bytes(bytes!.buffer.asUint8List());
     _pricePins[key] = pin;
@@ -506,9 +516,9 @@ class _DriverDashboardState extends State<DriverDashboard>
         }
       });
       if (err != null && profile != null && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(err)),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(err)));
       }
       await _rebuildMapOverlays();
       _syncLocationTracking();
@@ -557,7 +567,8 @@ class _DriverDashboardState extends State<DriverDashboard>
         }
       });
       final selected = _selectedBooking;
-      final stillSameLive = silent &&
+      final stillSameLive =
+          silent &&
           wasLive &&
           selected != null &&
           _canNavigate(selected) &&
@@ -582,15 +593,13 @@ class _DriverDashboardState extends State<DriverDashboard>
         }
       }
       if (live != null) {
-        unawaited(
-          MovingTripNotifier.handleBookingStatus(live, isDriver: true),
-        );
+        unawaited(MovingTripNotifier.handleBookingStatus(live, isDriver: true));
       }
     } catch (e) {
       if (!silent && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(AppError.userMessage(e))),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(AppError.userMessage(e))));
       }
     }
   }
@@ -625,8 +634,9 @@ class _DriverDashboardState extends State<DriverDashboard>
 
     // Jump to the live map and pop the newest request up.
     final newest = newcomers.first;
-    final idx =
-        _feedRequests.indexWhere((b) => b['id'].toString() == newest['id'].toString());
+    final idx = _feedRequests.indexWhere(
+      (b) => b['id'].toString() == newest['id'].toString(),
+    );
     setState(() {
       _tab = 1;
       if (idx >= 0) _selectedIndex = idx;
@@ -654,8 +664,9 @@ class _DriverDashboardState extends State<DriverDashboard>
     ].join(' · ');
 
     // Focus map on this request's pickup.
-    final idx =
-        _feedRequests.indexWhere((b) => b['id'].toString() == booking['id'].toString());
+    final idx = _feedRequests.indexWhere(
+      (b) => b['id'].toString() == booking['id'].toString(),
+    );
     if (idx >= 0) await _onSelectRequest(idx, animatePage: true);
 
     if (!mounted) {
@@ -774,8 +785,9 @@ class _DriverDashboardState extends State<DriverDashboard>
                           child: OutlinedButton(
                             onPressed: () => Navigator.pop(ctx),
                             style: OutlinedButton.styleFrom(
-                              foregroundColor:
-                                  isDark ? Colors.white70 : Colors.black87,
+                              foregroundColor: isDark
+                                  ? Colors.white70
+                                  : Colors.black87,
                               side: BorderSide(
                                 color: isDark
                                     ? Colors.white24
@@ -824,7 +836,10 @@ class _DriverDashboardState extends State<DriverDashboard>
         );
       },
       transitionBuilder: (ctx, anim, secondary, child) {
-        final curved = CurvedAnimation(parent: anim, curve: Curves.easeOutCubic);
+        final curved = CurvedAnimation(
+          parent: anim,
+          curve: Curves.easeOutCubic,
+        );
         return SlideTransition(
           position: Tween<Offset>(
             begin: const Offset(0, -0.2),
@@ -853,9 +868,12 @@ class _DriverDashboardState extends State<DriverDashboard>
           height: 9,
           decoration: BoxDecoration(
             color: color,
-            shape: label == 'DESTINATION' ? BoxShape.rectangle : BoxShape.circle,
-            borderRadius:
-                label == 'DESTINATION' ? BorderRadius.circular(2) : null,
+            shape: label == 'DESTINATION'
+                ? BoxShape.rectangle
+                : BoxShape.circle,
+            borderRadius: label == 'DESTINATION'
+                ? BorderRadius.circular(2)
+                : null,
           ),
         ),
         const SizedBox(width: 10),
@@ -896,8 +914,9 @@ class _DriverDashboardState extends State<DriverDashboard>
       int.tryParse(_profile?['booking_tokens']?.toString() ?? '0') ?? 0;
 
   String get _profilePhotoUrl {
-    final raw =
-        (_profile?['photo_url'] ?? _profile?['avatar_url'] ?? '').toString().trim();
+    final raw = (_profile?['photo_url'] ?? _profile?['avatar_url'] ?? '')
+        .toString()
+        .trim();
     if (raw.isEmpty || raw.contains('ui-avatars.com')) return '';
     return MovingMarketplaceService.driverAvatarUrl(
       name: _driverName,
@@ -916,8 +935,9 @@ class _DriverDashboardState extends State<DriverDashboard>
 
     setState(() => _busy = true);
     try {
-      final data =
-          await MovingMarketplaceService.uploadDriverProfilePhoto(path);
+      final data = await MovingMarketplaceService.uploadDriverProfilePhoto(
+        path,
+      );
       if (!mounted) return;
       setState(() {
         _profile = {
@@ -935,9 +955,9 @@ class _DriverDashboardState extends State<DriverDashboard>
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AppError.userMessage(e))),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(AppError.userMessage(e))));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -947,23 +967,21 @@ class _DriverDashboardState extends State<DriverDashboard>
       .where((b) => (b['status']?.toString() ?? '') == 'open')
       .toList();
 
-  List<Map<String, dynamic>> get _activeJobs => _bookings
-      .where((b) {
-        final s = (b['status']?.toString() ?? '');
-        return s == 'accepted' || s == 'in_progress' || s == 'completed';
-      })
-      .toList();
+  List<Map<String, dynamic>> get _activeJobs => _bookings.where((b) {
+    final s = (b['status']?.toString() ?? '');
+    return s == 'accepted' || s == 'in_progress' || s == 'completed';
+  }).toList();
 
   /// Live accepted / in-progress jobs the driver can access and start.
-  List<Map<String, dynamic>> get _liveJobs => _bookings
-      .where((b) {
-        final s = (b['status']?.toString() ?? '');
-        return s == 'accepted' || s == 'in_progress' || s == 'arrived';
-      })
-      .toList();
+  List<Map<String, dynamic>> get _liveJobs => _bookings.where((b) {
+    final s = (b['status']?.toString() ?? '');
+    return s == 'accepted' || s == 'in_progress' || s == 'arrived';
+  }).toList();
 
-  List<Map<String, dynamic>> get _feedRequests =>
-      [..._openRequests, ..._activeJobs];
+  List<Map<String, dynamic>> get _feedRequests => [
+    ..._openRequests,
+    ..._activeJobs,
+  ];
 
   Map<String, dynamic>? get _selectedBooking {
     final list = _feedRequests;
@@ -1059,7 +1077,11 @@ class _DriverDashboardState extends State<DriverDashboard>
         setState(() {
           final i = _bookings.indexWhere((b) => b['id']?.toString() == '$id');
           if (i >= 0) {
-            _bookings[i] = {..._bookings[i], ...updated, 'status': 'in_progress'};
+            _bookings[i] = {
+              ..._bookings[i],
+              ...updated,
+              'status': 'in_progress',
+            };
           }
         });
         unawaited(
@@ -1078,9 +1100,9 @@ class _DriverDashboardState extends State<DriverDashboard>
       await _refreshAll();
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AppError.userMessage(e))),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(AppError.userMessage(e))));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -1115,15 +1137,15 @@ class _DriverDashboardState extends State<DriverDashboard>
       await MovingMarketplaceService.completeBooking(id);
       unawaited(MovingTripNotifier.watchBooking(null));
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Move completed.')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Move completed.')));
       await _refreshAll();
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AppError.userMessage(e))),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(AppError.userMessage(e))));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -1169,15 +1191,15 @@ class _DriverDashboardState extends State<DriverDashboard>
       await MovingMarketplaceService.cancelBooking(id);
       if (!mounted) return;
       _stopPriceWaitOnMap(refresh: false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Ride cancelled.')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Ride cancelled.')));
       await _refreshAll();
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AppError.userMessage(e))),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(AppError.userMessage(e))));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -1219,9 +1241,7 @@ class _DriverDashboardState extends State<DriverDashboard>
     if (!_hasGps) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text(
-            'Turn on GPS / location, then tap Navigate again.',
-          ),
+          content: Text('Turn on GPS / location, then tap Navigate again.'),
         ),
       );
       return;
@@ -1350,8 +1370,7 @@ class _DriverDashboardState extends State<DriverDashboard>
                         icon: Icons.radio_button_checked,
                         iconColor: const Color(0xFF2F80FF),
                         title: 'Client pickup',
-                        subtitle:
-                            _addressOf(booking['pickup'], 'Pickup point'),
+                        subtitle: _addressOf(booking['pickup'], 'Pickup point'),
                       ),
                     if (pickup != null && dropoff != null)
                       const SizedBox(height: 10),
@@ -1361,8 +1380,10 @@ class _DriverDashboardState extends State<DriverDashboard>
                         icon: Icons.flag_rounded,
                         iconColor: Colors.white70,
                         title: 'Client destination',
-                        subtitle:
-                            _addressOf(booking['dropoff'], 'Drop-off point'),
+                        subtitle: _addressOf(
+                          booking['dropoff'],
+                          'Drop-off point',
+                        ),
                       ),
                     const SizedBox(height: 18),
                     SizedBox(
@@ -1458,8 +1479,7 @@ class _DriverDashboardState extends State<DriverDashboard>
         trip = await MovingMarketplaceService.startRide(id);
         if (mounted) {
           setState(() {
-            final i =
-                _bookings.indexWhere((b) => b['id']?.toString() == '$id');
+            final i = _bookings.indexWhere((b) => b['id']?.toString() == '$id');
             if (i >= 0) {
               _bookings[i] = {
                 ..._bookings[i],
@@ -1494,7 +1514,10 @@ class _DriverDashboardState extends State<DriverDashboard>
       MaterialPageRoute(
         builder: (_) => DriverNavScreen(
           destination: pickup,
-          destinationLabel: _addressOf(trip['pickup'] ?? booking['pickup'], 'Client pickup'),
+          destinationLabel: _addressOf(
+            trip['pickup'] ?? booking['pickup'],
+            'Client pickup',
+          ),
           clientName: _tenantName(trip),
           clientPhone: _phoneOf(trip),
           initialPosition: _hasGps ? _driverLatLng : null,
@@ -1503,7 +1526,10 @@ class _DriverDashboardState extends State<DriverDashboard>
           autoStartNavigation: true,
           nextDestination: dropoff,
           nextDestinationLabel: dropoff != null
-              ? _addressOf(trip['dropoff'] ?? booking['dropoff'], 'Client destination')
+              ? _addressOf(
+                  trip['dropoff'] ?? booking['dropoff'],
+                  'Client destination',
+                )
               : null,
         ),
       ),
@@ -1578,7 +1604,8 @@ class _DriverDashboardState extends State<DriverDashboard>
     // Only include the driver if reasonably close, so a far-away GPS fix
     // never zooms the camera out to continent level.
     if (_hasGps && pickup != null) {
-      final km = Geolocator.distanceBetween(
+      final km =
+          Geolocator.distanceBetween(
             _driverLatLng.latitude,
             _driverLatLng.longitude,
             pickup.latitude,
@@ -1644,10 +1671,7 @@ class _DriverDashboardState extends State<DriverDashboard>
         _markers = {
           for (final m in _markers)
             if (m.markerId.value == 'driver_me')
-              m.copyWith(
-                positionParam: _driverLatLng,
-                rotationParam: _heading,
-              )
+              m.copyWith(positionParam: _driverLatLng, rotationParam: _heading)
             else
               m,
         };
@@ -1665,7 +1689,8 @@ class _DriverDashboardState extends State<DriverDashboard>
         Marker(
           markerId: const MarkerId('driver_me'),
           position: _driverLatLng,
-          icon: _driverIcon ??
+          icon:
+              _driverIcon ??
               BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueAzure),
           flat: true,
           rotation: _heading,
@@ -1680,7 +1705,9 @@ class _DriverDashboardState extends State<DriverDashboard>
 
     // Cap pins on the map — too many custom bitmaps cause jank/crashes.
     // Hide open-request pins while a live ride is selected (less tap noise).
-    final open = liveSelected ? <Map<String, dynamic>>[] : _openRequests.take(8).toList();
+    final open = liveSelected
+        ? <Map<String, dynamic>>[]
+        : _openRequests.take(8).toList();
     for (final b in open) {
       final pos = _pickupOf(b) ?? _dropoffOf(b);
       if (pos == null) continue;
@@ -1695,7 +1722,9 @@ class _DriverDashboardState extends State<DriverDashboard>
       } else if (isSelected) {
         icon = await _pricePinFor('NEW', selected: true);
       } else {
-        icon = BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueYellow);
+        icon = BitmapDescriptor.defaultMarkerWithHue(
+          BitmapDescriptor.hueYellow,
+        );
       }
       if (gen != _overlayGen) return;
 
@@ -1710,8 +1739,9 @@ class _DriverDashboardState extends State<DriverDashboard>
             snippet: name,
           ),
           onTap: () {
-            final idx =
-                _feedRequests.indexWhere((x) => x['id'].toString() == id);
+            final idx = _feedRequests.indexWhere(
+              (x) => x['id'].toString() == id,
+            );
             if (idx >= 0) _onSelectRequest(idx, animatePage: true);
           },
           zIndexInt: isSelected ? 8 : 5,
@@ -1740,8 +1770,9 @@ class _DriverDashboardState extends State<DriverDashboard>
           onTap: isSelectedLive
               ? null
               : () {
-                  final idx = _feedRequests
-                      .indexWhere((x) => x['id'].toString() == id);
+                  final idx = _feedRequests.indexWhere(
+                    (x) => x['id'].toString() == id,
+                  );
                   if (idx >= 0) _onSelectRequest(idx, animatePage: true);
                 },
           // Let map taps pass through on the active ride pin.
@@ -1758,7 +1789,8 @@ class _DriverDashboardState extends State<DriverDashboard>
           Marker(
             markerId: const MarkerId('selected_drop'),
             position: dropoff,
-            icon: _dropIcon ??
+            icon:
+                _dropIcon ??
                 BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueRed),
             infoWindow: InfoWindow(
               title: 'Destination',
@@ -1981,77 +2013,79 @@ class _DriverDashboardState extends State<DriverDashboard>
                 ),
                 const SizedBox(height: 28),
                 if (pending) ...[
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: Colors.orange.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: Colors.orange.withValues(alpha: 0.35),
-                      ),
-                    ),
-                    child: Text(
-                      'Your documents are under review.\n'
-                      'You cannot view or change them until admin approves or rejects.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        height: 1.4,
-                        fontWeight: FontWeight.w700,
-                        color: isDark
-                            ? Colors.orange.shade200
-                            : Colors.orange.shade900,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 52,
-                    child: ElevatedButton.icon(
-                      onPressed: _busy ? null : _refreshAll,
-                      icon: const Icon(Icons.refresh_rounded),
-                      label: const Text(
-                        'Refresh status',
-                        style: TextStyle(fontWeight: FontWeight.w900),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _accent,
-                        foregroundColor: Colors.black,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(16),
+                          decoration: BoxDecoration(
+                            color: Colors.orange.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: Colors.orange.withValues(alpha: 0.35),
+                            ),
+                          ),
+                          child: Text(
+                            'Your documents are under review.\n'
+                            'You cannot view or change them until admin approves or rejects.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              height: 1.4,
+                              fontWeight: FontWeight.w700,
+                              color: isDark
+                                  ? Colors.orange.shade200
+                                  : Colors.orange.shade900,
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                  ),
+                        const SizedBox(height: 20),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 52,
+                          child: ElevatedButton.icon(
+                            onPressed: _busy ? null : _refreshAll,
+                            icon: const Icon(Icons.refresh_rounded),
+                            label: const Text(
+                              'Refresh status',
+                              style: TextStyle(fontWeight: FontWeight.w900),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: _accent,
+                              foregroundColor: Colors.black,
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                          ),
+                        ),
                 ] else ...[
-                  SizedBox(
-                    width: double.infinity,
-                    height: 52,
-                    child: ElevatedButton.icon(
-                      onPressed: _openIdentityVerification,
-                      icon: Icon(
-                        rejected
-                            ? Icons.upload_file_rounded
-                            : Icons.verified_user_outlined,
-                      ),
-                      label: Text(
-                        rejected
-                            ? 'Re-upload licence / NRC'
-                            : 'Upload licence or NRC',
-                        style: const TextStyle(fontWeight: FontWeight.w900),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _accent,
-                        foregroundColor: Colors.black,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
+                        SizedBox(
+                          width: double.infinity,
+                          height: 52,
+                          child: ElevatedButton.icon(
+                            onPressed: _openIdentityVerification,
+                            icon: Icon(
+                              rejected
+                                  ? Icons.upload_file_rounded
+                                  : Icons.verified_user_outlined,
+                            ),
+                            label: Text(
+                              rejected
+                                  ? 'Re-upload licence / NRC'
+                                  : 'Upload licence or NRC',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w900,
+                              ),
+                            ),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: _accent,
+                              foregroundColor: Colors.black,
+                              elevation: 0,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                  ),
                 ],
               ],
             ),
@@ -2170,10 +2204,7 @@ class _DriverDashboardState extends State<DriverDashboard>
           content: const Text(
             'You need at least 1 booking token to accept a request.',
           ),
-          action: SnackBarAction(
-            label: 'Buy tokens',
-            onPressed: _buyTokens,
-          ),
+          action: SnackBarAction(label: 'Buy tokens', onPressed: _buyTokens),
         ),
       );
       return;
@@ -2197,7 +2228,8 @@ class _DriverDashboardState extends State<DriverDashboard>
     } catch (e) {
       if (!mounted) return;
       final msg = AppError.userMessage(e);
-      final needIdentity = msg.toLowerCase().contains('verif') ||
+      final needIdentity =
+          msg.toLowerCase().contains('verif') ||
           msg.toLowerCase().contains('identity') ||
           msg.toLowerCase().contains('licence') ||
           msg.toLowerCase().contains('nrc');
@@ -2206,16 +2238,13 @@ class _DriverDashboardState extends State<DriverDashboard>
         SnackBar(
           content: Text(msg),
           action: needTokens
-              ? SnackBarAction(
-                  label: 'Buy tokens',
-                  onPressed: _buyTokens,
-                )
+              ? SnackBarAction(label: 'Buy tokens', onPressed: _buyTokens)
               : (needIdentity
-                  ? SnackBarAction(
-                      label: 'Verify ID',
-                      onPressed: _openIdentityVerification,
-                    )
-                  : null),
+                    ? SnackBarAction(
+                        label: 'Verify ID',
+                        onPressed: _openIdentityVerification,
+                      )
+                    : null),
         ),
       );
       if (needIdentity) {
@@ -2231,8 +2260,9 @@ class _DriverDashboardState extends State<DriverDashboard>
   Future<void> _focusBookingOnMap(Map<String, dynamic> booking) async {
     if (!mounted) return;
     setState(() => _tab = 1);
-    final idx = _feedRequests
-        .indexWhere((b) => b['id'].toString() == booking['id'].toString());
+    final idx = _feedRequests.indexWhere(
+      (b) => b['id'].toString() == booking['id'].toString(),
+    );
     if (idx >= 0) {
       await _onSelectRequest(idx, animatePage: true);
     } else {
@@ -2256,7 +2286,8 @@ class _DriverDashboardState extends State<DriverDashboard>
     final bookingId = int.tryParse(booking['id']?.toString() ?? '');
     if (bookingId == null || !mounted) return;
 
-    final baseline = double.tryParse('${booking['agreed_amount']}') ??
+    final baseline =
+        double.tryParse('${booking['agreed_amount']}') ??
         double.tryParse('${booking['tenant_offer']}') ??
         double.tryParse('${booking['estimated_price']}') ??
         MovingMarketplaceService.minFare;
@@ -2384,9 +2415,10 @@ class _DriverDashboardState extends State<DriverDashboard>
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     SnackBar(
                                       content: Text(
-                                        e
-                                            .toString()
-                                            .replaceFirst('Exception: ', ''),
+                                        AppError.userMessage(
+                                          e,
+                                          fallback: AppError.networkErrorMessage,
+                                        ),
                                       ),
                                     ),
                                   );
@@ -2420,10 +2452,7 @@ class _DriverDashboardState extends State<DriverDashboard>
     );
 
     if (sent == null || !mounted) return;
-    await _waitForClientOnPrice(
-      bookingId: bookingId,
-      amount: sent,
-    );
+    await _waitForClientOnPrice(bookingId: bookingId, amount: sent);
   }
 
   /// Serious top popup bar with loading while the client responds.
@@ -2460,10 +2489,8 @@ class _DriverDashboardState extends State<DriverDashboard>
       amount: amount,
       waitingOnly: true,
       duration: const Duration(seconds: 30),
-      checkAccepted: () => _pollPriceOfferStatus(
-        bookingId: bookingId,
-        amount: amount,
-      ),
+      checkAccepted: () =>
+          _pollPriceOfferStatus(bookingId: bookingId, amount: amount),
     );
 
     _stopPriceWaitOnMap(refresh: false);
@@ -2486,7 +2513,11 @@ class _DriverDashboardState extends State<DriverDashboard>
           break;
         }
       }
-      fresh ??= {'id': bookingId, 'status': 'accepted', 'agreed_amount': amount};
+      fresh ??= {
+        'id': bookingId,
+        'status': 'accepted',
+        'agreed_amount': amount,
+      };
       await _autoStartNavAfterAccept(fresh);
     } else if (accepted == false) {
       final counter = await _findPendingTenantOffer(bookingId);
@@ -2569,8 +2600,9 @@ class _DriverDashboardState extends State<DriverDashboard>
     required double amount,
   }) async {
     try {
-      final offers =
-          await MovingMarketplaceService.listOffers(bookingId: bookingId);
+      final offers = await MovingMarketplaceService.listOffers(
+        bookingId: bookingId,
+      );
       Map<String, dynamic>? match;
       for (final o in offers.reversed) {
         final a = double.tryParse('${o['amount']}');
@@ -2620,8 +2652,9 @@ class _DriverDashboardState extends State<DriverDashboard>
 
   Future<Map<String, dynamic>?> _findPendingTenantOffer(int bookingId) async {
     try {
-      final offers =
-          await MovingMarketplaceService.listOffers(bookingId: bookingId);
+      final offers = await MovingMarketplaceService.listOffers(
+        bookingId: bookingId,
+      );
       return _pendingTenantOfferInList(offers);
     } catch (_) {
       return null;
@@ -2698,14 +2731,14 @@ class _DriverDashboardState extends State<DriverDashboard>
       if (!mounted) return;
       setState(() => _profile = {...?_profile, ...updated});
       Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Vehicle details saved.')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Vehicle details saved.')));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AppError.userMessage(e))),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(AppError.userMessage(e))));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -2713,10 +2746,7 @@ class _DriverDashboardState extends State<DriverDashboard>
 
   Future<void> _logout() async {
     await FirebaseMessagingService.unregisterCurrentDevice();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('token');
-    await prefs.remove('role');
-    await prefs.remove('user_id');
+    await SessionStorage.clearSession();
     if (mounted) context.go('/login');
   }
 
@@ -2816,22 +2846,24 @@ class _DriverDashboardState extends State<DriverDashboard>
     final locked = !_loading && _error == null && !_canWork;
 
     return Scaffold(
-      backgroundColor: isDark ? const Color(0xFF121212) : const Color(0xFFF4F4F5),
+      backgroundColor: isDark
+          ? const Color(0xFF121212)
+          : const Color(0xFFF4F4F5),
       body: _loading
           ? const SkeletonDriverDashboard()
           : _error != null
-              ? _buildError(isDark)
-              : locked
-                  ? _buildIdentityLock(isDark)
-                  : _tab == 0
-                      ? _buildHomeTab(isDark)
-                      : _buildMapTab(isDark),
+          ? _buildError(isDark)
+          : locked
+          ? _buildIdentityLock(isDark)
+          : _tab == 0
+          ? _buildHomeTab(isDark)
+          : _buildMapTab(isDark),
       // Hide Home/Map until the driver is verified.
       bottomNavigationBar: _loading || _error != null
           ? _buildSkeletonBottomNav(isDark)
           : locked
-              ? null
-              : _buildBottomNav(isDark),
+          ? null
+          : _buildBottomNav(isDark),
     );
   }
 
@@ -2914,8 +2946,10 @@ class _DriverDashboardState extends State<DriverDashboard>
             children: [
               AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 4,
+                ),
                 decoration: BoxDecoration(
                   color: selected
                       ? _accent.withValues(alpha: 0.22)
@@ -3027,9 +3061,7 @@ class _DriverDashboardState extends State<DriverDashboard>
                         ),
                       ),
                       Text(
-                        _isAvailable
-                            ? 'You are online'
-                            : 'You are offline',
+                        _isAvailable ? 'You are online' : 'You are offline',
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w700,
@@ -3087,8 +3119,8 @@ class _DriverDashboardState extends State<DriverDashboard>
                                 _identityStatus == 'pending'
                                     ? 'ID pending approval'
                                     : (_identityStatus == 'rejected'
-                                        ? 'ID rejected — re-upload'
-                                        : 'Verify licence or NRC'),
+                                          ? 'ID rejected — re-upload'
+                                          : 'Verify licence or NRC'),
                                 style: TextStyle(
                                   fontWeight: FontWeight.w900,
                                   color: isDark ? Colors.white : _uberBlack,
@@ -3156,11 +3188,15 @@ class _DriverDashboardState extends State<DriverDashboard>
                   const SizedBox(height: 14),
                   Row(
                     children: [
-                      _heroStat(Icons.check_circle_rounded,
-                          '$_jobsCompleted moves done'),
+                      _heroStat(
+                        Icons.check_circle_rounded,
+                        '$_jobsCompleted moves done',
+                      ),
                       const SizedBox(width: 16),
-                      _heroStat(Icons.star_rounded,
-                          '${_profile?['rating'] ?? 0} (${_profile?['rating_count'] ?? 0})'),
+                      _heroStat(
+                        Icons.star_rounded,
+                        '${_profile?['rating'] ?? 0} (${_profile?['rating_count'] ?? 0})',
+                      ),
                     ],
                   ),
                 ],
@@ -3277,8 +3313,8 @@ class _DriverDashboardState extends State<DriverDashboard>
                   _canWork
                       ? 'ID verified'
                       : (_identityStatus == 'pending'
-                          ? 'ID pending review'
-                          : 'Verify licence / NRC'),
+                            ? 'ID pending review'
+                            : 'Verify licence / NRC'),
                   style: const TextStyle(fontWeight: FontWeight.w800),
                 ),
               ),
@@ -3316,9 +3352,9 @@ class _DriverDashboardState extends State<DriverDashboard>
     await _refreshAll();
     if (!mounted) return;
     if (paid) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Tokens updated · $_tokens left')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Tokens updated · $_tokens left')));
     }
   }
 
@@ -3386,9 +3422,8 @@ class _DriverDashboardState extends State<DriverDashboard>
 
   Widget _activeTripCard(Map<String, dynamic> booking, bool isDark) {
     final status = (booking['status'] ?? '').toString();
-    final canComplete = status == 'accepted' ||
-        status == 'in_progress' ||
-        status == 'arrived';
+    final canComplete =
+        status == 'accepted' || status == 'in_progress' || status == 'arrived';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3416,10 +3451,7 @@ class _DriverDashboardState extends State<DriverDashboard>
               icon: const Icon(Icons.check_circle_rounded, size: 22),
               label: const Text(
                 'Complete',
-                style: TextStyle(
-                  fontWeight: FontWeight.w900,
-                  fontSize: 16,
-                ),
+                style: TextStyle(fontWeight: FontWeight.w900, fontSize: 16),
               ),
             ),
           ),
@@ -3437,9 +3469,8 @@ class _DriverDashboardState extends State<DriverDashboard>
     final amount = (booking['agreed_amount'] ?? '').toString();
     final status = (booking['status'] ?? '').toString();
     final started = status == 'in_progress' || status == 'arrived';
-    final canComplete = status == 'accepted' ||
-        status == 'in_progress' ||
-        status == 'arrived';
+    final canComplete =
+        status == 'accepted' || status == 'in_progress' || status == 'arrived';
     final items = (booking['items'] ?? '').toString();
 
     return MovingRideStatusPanel(
@@ -3449,8 +3480,9 @@ class _DriverDashboardState extends State<DriverDashboard>
       vehicleLabel: items.isNotEmpty && items != 'null'
           ? (items.length > 42 ? '${items.substring(0, 42)}…' : items)
           : 'Moving client',
-      amountLabel:
-          amount.isNotEmpty && amount != 'null' ? 'Agreed · K $amount' : null,
+      amountLabel: amount.isNotEmpty && amount != 'null'
+          ? 'Agreed · K $amount'
+          : null,
       contactLabel: 'Contact client',
       safetyLabel: 'Trip',
       onContact: phone.isNotEmpty ? () => _callPhone(phone) : null,
@@ -3481,9 +3513,7 @@ class _DriverDashboardState extends State<DriverDashboard>
   Widget _buildMapTab(bool isDark) {
     final selected = _selectedBooking;
     final liveSelected = selected != null && _canNavigate(selected);
-    final sheetH = liveSelected
-        ? (_ridePanelMinimized ? 78.0 : 360.0)
-        : 220.0;
+    final sheetH = liveSelected ? (_ridePanelMinimized ? 78.0 : 360.0) : 220.0;
     // Keep GoogleMap padding STABLE during a live ride. Changing padding on
     // every minimize/expand was refreshing/crashing the map on tap.
     final mapBottomPad = liveSelected ? 96.0 : 228.0;
@@ -3585,9 +3615,9 @@ class _DriverDashboardState extends State<DriverDashboard>
               secondsLeft: _waitingPriceEnds == null
                   ? 30
                   : _waitingPriceEnds!
-                      .difference(DateTime.now())
-                      .inSeconds
-                      .clamp(0, 30),
+                        .difference(DateTime.now())
+                        .inSeconds
+                        .clamp(0, 30),
               sentFlash: _priceSentFlash,
               bannerSent: 'Price sent to client',
               bannerWaiting: 'Waiting for client',
@@ -3658,9 +3688,7 @@ class _DriverDashboardState extends State<DriverDashboard>
     final bg = active
         ? _accent
         : (isDark ? const Color(0xFF1E1E1E) : Colors.white);
-    final fg = active
-        ? Colors.black
-        : (isDark ? Colors.white : Colors.black87);
+    final fg = active ? Colors.black : (isDark ? Colors.white : Colors.black87);
     return Material(
       color: bg,
       shape: const CircleBorder(),
@@ -3749,7 +3777,12 @@ class _DriverDashboardState extends State<DriverDashboard>
       child: SafeArea(
         top: false,
         child: Padding(
-          padding: EdgeInsets.fromLTRB(16, 10, 16, 12 + (bottomPad > 0 ? 0 : 4)),
+          padding: EdgeInsets.fromLTRB(
+            16,
+            10,
+            16,
+            12 + (bottomPad > 0 ? 0 : 4),
+          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -3792,9 +3825,9 @@ class _DriverDashboardState extends State<DriverDashboard>
                         Icons.chevron_left_rounded,
                         _selectedIndex > 0
                             ? () => _onSelectRequest(
-                                  _selectedIndex - 1,
-                                  animatePage: true,
-                                )
+                                _selectedIndex - 1,
+                                animatePage: true,
+                              )
                             : null,
                       ),
                       Text(
@@ -3809,16 +3842,18 @@ class _DriverDashboardState extends State<DriverDashboard>
                         Icons.chevron_right_rounded,
                         _selectedIndex < requests.length - 1
                             ? () => _onSelectRequest(
-                                  _selectedIndex + 1,
-                                  animatePage: true,
-                                )
+                                _selectedIndex + 1,
+                                animatePage: true,
+                              )
                             : null,
                       ),
                     ],
                   ],
                 ),
                 const SizedBox(height: 10),
-                _neatRequestCard(requests[_selectedIndex.clamp(0, requests.length - 1)]),
+                _neatRequestCard(
+                  requests[_selectedIndex.clamp(0, requests.length - 1)],
+                ),
               ],
             ],
           ),
@@ -3833,10 +3868,7 @@ class _DriverDashboardState extends State<DriverDashboard>
       padding: EdgeInsets.zero,
       constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
       onPressed: onTap,
-      icon: Icon(
-        icon,
-        color: onTap == null ? Colors.white24 : Colors.white70,
-      ),
+      icon: Icon(icon, color: onTap == null ? Colors.white24 : Colors.white70),
     );
   }
 
@@ -3850,10 +3882,7 @@ class _DriverDashboardState extends State<DriverDashboard>
       ),
       child: const Text(
         'Go online to receive moving requests.',
-        style: TextStyle(
-          fontWeight: FontWeight.w700,
-          color: Colors.white70,
-        ),
+        style: TextStyle(fontWeight: FontWeight.w700, color: Colors.white70),
       ),
     );
   }
@@ -3926,12 +3955,14 @@ class _DriverDashboardState extends State<DriverDashboard>
           child: ElevatedButton(
             onPressed: _busy ? null : () => _slideAcceptBooking(booking),
             style: ElevatedButton.styleFrom(
-              backgroundColor: status == 'accepted' ||
+              backgroundColor:
+                  status == 'accepted' ||
                       status == 'in_progress' ||
                       status == 'arrived'
                   ? const Color(0xFF2F80FF)
                   : _uberGreen,
-              foregroundColor: status == 'accepted' ||
+              foregroundColor:
+                  status == 'accepted' ||
                       status == 'in_progress' ||
                       status == 'arrived'
                   ? Colors.white
@@ -3947,8 +3978,8 @@ class _DriverDashboardState extends State<DriverDashboard>
                       status == 'arrived'
                   ? 'Open trip'
                   : unlocked
-                      ? 'Set price'
-                      : 'Accept request',
+                  ? 'Set price'
+                  : 'Accept request',
               style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 15),
             ),
           ),

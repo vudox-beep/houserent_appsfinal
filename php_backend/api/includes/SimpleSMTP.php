@@ -22,7 +22,33 @@ class SimpleSMTP {
         }
     }
 
+    private function wrapWithBrandTemplate($body) {
+        $html = (string) $body;
+        if (stripos($html, 'assets/images/logo.png') !== false) {
+            return $html;
+        }
+        $siteName = defined('SITE_NAME') ? htmlspecialchars((string) SITE_NAME, ENT_QUOTES, 'UTF-8') : 'HouseRent Africa';
+        $logoUrl = (defined('SITE_URL') && trim((string) SITE_URL) !== '')
+            ? rtrim((string) SITE_URL, '/') . '/assets/images/logo.png'
+            : 'https://houseforrent.site/assets/images/logo.png';
+        $safeLogo = htmlspecialchars($logoUrl, ENT_QUOTES, 'UTF-8');
+        return '<!DOCTYPE html><html><body style="margin:0;padding:0;background-color:#f1f5f9;font-family:Arial,Helvetica,sans-serif;color:#1e293b;">'
+            . '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f1f5f9;padding:24px 12px;">'
+            . '<tr><td align="center">'
+            . '<table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e2e8f0;">'
+            . '<tr><td style="background:#0f172a;padding:20px 24px;text-align:center;">'
+            . '<img src="' . $safeLogo . '" alt="' . $siteName . '" width="52" height="52" style="display:inline-block;vertical-align:middle;border-radius:10px;object-fit:contain;">'
+            . '<div style="color:#ffffff;font-size:18px;font-weight:700;margin-top:8px;letter-spacing:0.3px;">' . $siteName . '</div>'
+            . '</td></tr>'
+            . '<tr><td style="padding:24px;font-size:15px;line-height:1.6;color:#1e293b;">' . $html . '</td></tr>'
+            . '<tr><td style="background:#f8fafc;padding:14px 24px;text-align:center;font-size:12px;color:#64748b;border-top:1px solid #e2e8f0;">'
+            . '&copy; ' . date('Y') . ' ' . $siteName . '. All rights reserved.'
+            . '</td></tr>'
+            . '</table></td></tr></table></body></html>';
+    }
+
     public function send($to, $subject, $body, $fromName) {
+        $body = $this->wrapWithBrandTemplate($body);
         $lastError = '';
         for ($attempt = 1; $attempt <= $this->maxAttempts; $attempt++) {
             try {

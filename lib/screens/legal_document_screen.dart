@@ -19,6 +19,8 @@ class LegalDocumentScreen extends StatelessWidget {
   String get _title => _isPrivacy ? 'Privacy Policy' : 'Terms of Service';
 
   String get _updatedLabel {
+    if (!_isPrivacy) return 'Last Updated: November 27, 2026';
+
     const months = [
       'January',
       'February',
@@ -359,8 +361,9 @@ class LegalDocumentScreen extends StatelessWidget {
         border: border,
         titleColor: titleColor,
         muted: muted,
-        title: '6. Fees and Payments',
+        title: '6. Fees, Payments & Subscriptions',
         body: const [
+          'Tenant subscriptions unlock selected features on the HouseRent Africa app and website, such as access to landlord or agent contact details and House Hunt tools. A subscription only provides access to the features included in the plan; it does not guarantee that a tenant will find or secure a house or other property.',
           'Dealers must pay subscription fees to list properties. Fees are non-refundable unless stated in writing by HouseRent Africa.',
         ],
       ),

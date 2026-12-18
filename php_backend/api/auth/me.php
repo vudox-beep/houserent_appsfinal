@@ -5,6 +5,17 @@ require_once '../auth.php';
 
 $user = verifyToken();
 
+$roleLower = strtolower(trim((string) ($user['role'] ?? '')));
+if (in_array($roleLower, ['admin', 'staff_admin', 'it_support', 'call_center'], true)) {
+    http_response_code(403);
+    echo json_encode([
+        "status" => "error",
+        "message" => "Admin and staff accounts cannot use the mobile app API. Please use the web portal.",
+        "code" => "admin_app_login_blocked"
+    ]);
+    exit();
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     try {
         $stmt = $conn->prepare("

@@ -1,4 +1,6 @@
 <?php
+require_once __DIR__ . '/../includes/hr_cors.php';
+if (function_exists('hr_apply_cors')) { hr_apply_cors(); }
 /**
  * Agent check status — COPY of dealer/check_status.php (original left untouched).
  * Folder: php_backend/api/agent_company/check_status_agent.php
@@ -12,7 +14,6 @@ error_reporting(E_ALL);
 @set_time_limit(30);
 
 header('Content-Type: application/json; charset=UTF-8');
-header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
 header('X-Content-Type-Options: nosniff');

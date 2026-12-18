@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../widgets/app_logo.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -6,9 +7,10 @@ import 'package:url_launcher/url_launcher.dart';
 import '../services/api_service.dart';
 import '../services/firebase_messaging_service.dart';
 import '../services/notification_service.dart';
-import 'driver/driver_dashboard.dart';
-import 'dealer/dealer_dashboard.dart';
-import 'tenant/tenant_dashboard.dart';
+import '../services/session_guard.dart';
+import '../utils/app_error.dart';
+import '../widgets/two_factor_otp_sheet.dart';
+import '../widgets/two_factor_prompt_sheet.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -31,6 +33,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _isResending = false;
   bool _obscurePassword = true;
   int _houseHuntBadgeCount = 0;
+  bool _sessionExpiredNoticeShown = false;
 
   @override
   void initState() {
@@ -38,6 +41,22 @@ class _LoginScreenState extends State<LoginScreen> {
     _loadPublicNotificationBadgeCount();
     _refreshPublicNotificationBadgeCount();
     _loadHouseHuntBadgeCount();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_sessionExpiredNoticeShown) return;
+    final reason = GoRouterState.of(context).uri.queryParameters['reason'];
+    if (reason == 'session_expired') {
+      _sessionExpiredNoticeShown = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        setState(() {
+          _errorMessage = SessionGuard.sessionExpiredMessage;
+        });
+      });
+    }
   }
 
   Future<void> _loadHouseHuntBadgeCount() async {
@@ -120,40 +139,36 @@ class _LoginScreenState extends State<LoginScreen> {
             setState(() {
               _errorMessage = errorMessage;
             });
-          } else {
-            // Success
-            final role = (response['user']?['role'] ?? response['role'] ?? '')
-                .toString()
-                .trim()
-                .toLowerCase();
-            await FirebaseMessagingService.syncToken();
-            await NotificationService.forceCheckNow();
-            await NotificationService.scheduleQuickBackgroundCheck();
-            if (!mounted) return;
-
-            final isListingPanel =
-                role == 'dealer' || role == 'agent' || role == 'company';
-
-            // Use MaterialPageRoute for dashboards so login works even if
-            // GoRouter was created before these routes existed (hot reload).
-            final Widget next;
-            if (isListingPanel) {
-              next = const DealerDashboard();
-            } else if (role == 'driver') {
-              next = const DriverDashboard();
-            } else {
-              next = const TenantDashboard();
-            }
-            Navigator.of(context).pushAndRemoveUntil(
-              MaterialPageRoute(builder: (_) => next),
-              (_) => false,
+          } else if (response['status'] == '2fa_required' ||
+              response['requires_2fa'] == true) {
+            final challengeToken =
+                (response['challenge_token'] ?? '').toString();
+            final emailMasked =
+                (response['email_masked'] ?? _email).toString();
+            setState(() => _isLoading = false);
+            final verifiedResponse = await _showTwoFactorLoginSheet(
+              initialChallengeToken: challengeToken,
+              emailMasked: emailMasked,
             );
+            if (verifiedResponse != null && mounted) {
+              setState(() => _isLoading = true);
+              // Let the bottom sheet finish its pop animation cleanly before
+              // GoRouter replaces /login, preventing framework assertion flashes.
+              await Future<void>.delayed(const Duration(milliseconds: 220));
+              if (!mounted) return;
+              await _completeAuthenticatedLogin(verifiedResponse);
+            }
+          } else {
+            await _completeAuthenticatedLogin(response);
           }
         }
       } catch (e) {
         if (mounted) {
           setState(() {
-            _errorMessage = 'Invalid email or password. Please try again.';
+            _errorMessage = AppError.userMessage(
+              e,
+              fallback: 'Invalid email or password. Please try again.',
+            );
           });
         }
       } finally {
@@ -162,6 +177,71 @@ class _LoginScreenState extends State<LoginScreen> {
         }
       }
     }
+  }
+
+  Future<void> _completeAuthenticatedLogin(
+    Map<String, dynamic> response,
+  ) async {
+    TwoFactorPromptSheet.reset();
+    final role = (response['user']?['role'] ?? response['role'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+
+    // Run push-token & notification sync in the background so navigation
+    // to the dashboard is instant instead of waiting 5-10s on network calls.
+    Future<void>(() async {
+      try {
+        await FirebaseMessagingService.syncToken();
+      } catch (_) {}
+      try {
+        await NotificationService.forceCheckNow();
+      } catch (_) {}
+      try {
+        await NotificationService.scheduleQuickBackgroundCheck();
+      } catch (_) {}
+    });
+
+    if (!mounted) return;
+
+    if (role == 'dealer' || role == 'agent' || role == 'company') {
+      context.go('/dealer-dashboard');
+    } else if (role == 'driver') {
+      context.go('/driver-dashboard');
+    } else {
+      context.go('/tenant-dashboard');
+    }
+  }
+
+  Future<Map<String, dynamic>?> _showTwoFactorLoginSheet({
+    required String initialChallengeToken,
+    required String emailMasked,
+  }) async {
+    String challengeToken = initialChallengeToken;
+    return TwoFactorOtpSheet.show<Map<String, dynamic>>(
+      context: context,
+      title: 'Two-Factor Verification',
+      subtitle: 'Enter the 6-digit security code we sent to your email',
+      emailBadge: emailMasked,
+      confirmLabel: 'Verify & Sign In',
+      accentColor: const Color(0xFF5A3D31),
+      icon: Icons.verified_user_rounded,
+      isDismissible: false,
+      onConfirm: (code) => ApiService.verifyTwoFactorLogin(
+        challengeToken: challengeToken,
+        code: code,
+      ),
+      onResend: () async {
+        final res = await ApiService.resendTwoFactorLogin(
+          challengeToken: challengeToken,
+        );
+        final nextToken = (res['challenge_token'] ?? '').toString();
+        if (nextToken.isNotEmpty) {
+          challengeToken = nextToken;
+        }
+        return 'A new 6-digit code was sent to $emailMasked.';
+      },
+    );
   }
 
   Future<void> _resendVerificationEmail() async {

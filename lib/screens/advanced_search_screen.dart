@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
+import '../services/country_preference.dart';
+
 class AdvancedSearchScreen extends StatefulWidget {
   const AdvancedSearchScreen({super.key});
 
@@ -19,17 +21,21 @@ class _AdvancedSearchScreenState extends State<AdvancedSearchScreen> {
   String? _bedrooms;
   bool _openInMapView = false;
 
-  final List<String> _africanCountries = [
-    'Algeria', 'Angola', 'Benin', 'Botswana', 'Burkina Faso', 'Burundi', 'Cabo Verde', 
-    'Cameroon', 'Central African Republic', 'Chad', 'Comoros', 'Congo (Congo-Brazzaville)', 
-    'Democratic Republic of the Congo', 'Djibouti', 'Egypt', 'Equatorial Guinea', 'Eritrea', 
-    'Eswatini', 'Ethiopia', 'Gabon', 'Gambia', 'Ghana', 'Guinea', 'Guinea-Bissau', 
-    'Ivory Coast', 'Kenya', 'Lesotho', 'Liberia', 'Libya', 'Madagascar', 'Malawi', 'Mali', 
-    'Mauritania', 'Mauritius', 'Morocco', 'Mozambique', 'Namibia', 'Niger', 'Nigeria', 
-    'Rwanda', 'Sao Tome and Principe', 'Senegal', 'Seychelles', 'Sierra Leone', 'Somalia', 
-    'South Africa', 'South Sudan', 'Sudan', 'Tanzania', 'Togo', 'Tunisia', 'Uganda', 
-    'Zambia', 'Zimbabwe'
-  ];
+  final List<String> _africanCountries = CountryPreference.africanCountries;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPreferredCountry();
+  }
+
+  Future<void> _loadPreferredCountry() async {
+    final saved = await CountryPreference.getCountry();
+    if (!mounted) return;
+    setState(() {
+      _country = saved == CountryPreference.allCountriesLabel ? null : saved;
+    });
+  }
 
   Widget _buildSectionLabel(BuildContext context, String text) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -307,18 +313,32 @@ class _AdvancedSearchScreenState extends State<AdvancedSearchScreen> {
                   width: double.infinity,
                   height: 45,
                   child: ElevatedButton.icon(
-                    onPressed: () {
+                    onPressed: () async {
                       final queryParams = <String, String>{};
-                      if (_location != null && _location!.isNotEmpty) queryParams['location'] = _location!;
-                      if (_city != null && _city!.isNotEmpty) queryParams['city'] = _city!;
-                      if (_country != null) queryParams['country'] = _country!;
+                      if (_location != null && _location!.isNotEmpty) {
+                        queryParams['location'] = _location!;
+                      }
+                      if (_city != null && _city!.isNotEmpty) {
+                        queryParams['city'] = _city!;
+                      }
+                      if (_country != null) {
+                        queryParams['country'] = _country!;
+                        await CountryPreference.setCountry(_country!);
+                      }
                       if (_purpose != null) queryParams['purpose'] = _purpose!;
                       if (_category != null) queryParams['type'] = _category!;
-                      if (_minPrice != null && _minPrice!.isNotEmpty) queryParams['minPrice'] = _minPrice!;
-                      if (_maxPrice != null && _maxPrice!.isNotEmpty) queryParams['maxPrice'] = _maxPrice!;
-                      if (_bedrooms != null) queryParams['bedrooms'] = _bedrooms!;
+                      if (_minPrice != null && _minPrice!.isNotEmpty) {
+                        queryParams['minPrice'] = _minPrice!;
+                      }
+                      if (_maxPrice != null && _maxPrice!.isNotEmpty) {
+                        queryParams['maxPrice'] = _maxPrice!;
+                      }
+                      if (_bedrooms != null) {
+                        queryParams['bedrooms'] = _bedrooms!;
+                      }
                       if (_openInMapView) queryParams['view'] = 'map';
 
+                      if (!mounted) return;
                       context.push('/search-results', extra: queryParams);
                     },
                     icon: const Icon(Icons.search, size: 18),

@@ -4,7 +4,9 @@ import 'dart:math' as math;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../utils/app_error.dart';
 import 'api_service.dart';
+import 'session_storage.dart';
 
 /// REST client for the Laravel moving API (`api/moving-laravel`).
 ///
@@ -46,7 +48,7 @@ class MovingMarketplaceService {
 
   static Future<({String userId, String token})> _resolveSession() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = (prefs.getString('token') ?? '').trim();
+    final token = (await SessionStorage.getToken()).trim();
     var userId = (prefs.getString('user_id') ?? '').trim();
 
     if (userId.isEmpty && token.isNotEmpty) {
@@ -144,28 +146,20 @@ class MovingMarketplaceService {
     } catch (e) {
       if (e is Exception && e.toString().contains('Unsupported')) rethrow;
       if (e is Exception && e.toString().contains('Please log in')) rethrow;
-      throw Exception(
-        'Could not reach the moving API at $baseUrl. '
-        'Is api/moving-laravel deployed and reachable?',
-      );
+      throw Exception(AppError.networkErrorMessage);
     }
 
     final trimmed = response.body.trimLeft();
     final looksJson = trimmed.startsWith('{') || trimmed.startsWith('[');
     if (!looksJson) {
-      throw Exception(
-        'Moving API blocked or unavailable (HTTP ${response.statusCode}). '
-        'Try again in a moment.',
-      );
+      throw Exception(AppError.networkErrorMessage);
     }
 
     Map<String, dynamic> decoded;
     try {
       decoded = jsonDecode(response.body) as Map<String, dynamic>;
     } catch (_) {
-      throw Exception(
-        'Moving API returned invalid JSON (HTTP ${response.statusCode}).',
-      );
+      throw Exception(AppError.networkErrorMessage);
     }
 
     if (response.statusCode >= 200 &&
@@ -475,8 +469,12 @@ class MovingMarketplaceService {
       }
     }
     throw Exception(
-      lastError?.toString().replaceFirst('Exception: ', '') ??
-          'Profile photo upload failed.',
+      lastError != null
+          ? AppError.userMessage(
+              lastError,
+              fallback: 'Profile photo upload failed.',
+            )
+          : 'Profile photo upload failed.',
     );
   }
 
@@ -601,8 +599,12 @@ class MovingMarketplaceService {
       }
     }
     throw Exception(
-      lastError?.toString().replaceFirst('Exception: ', '') ??
-          'Identity upload failed.',
+      lastError != null
+          ? AppError.userMessage(
+              lastError,
+              fallback: 'Identity upload failed.',
+            )
+          : 'Identity upload failed.',
     );
   }
 

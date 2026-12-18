@@ -1,12 +1,14 @@
 <?php
-require_once 'includes/RateLimiter.php';
-$rl = new RateLimiter(5, 60);
-$success = $rl->check('test_web');
-$dir = sys_get_temp_dir() . '/houserent_rate_limits';
-echo json_encode([
-    'success' => $success,
-    'dir' => $dir,
-    'is_dir' => is_dir($dir),
-    'is_writable' => is_writable($dir),
-    'file_exists' => file_exists($dir . '/' . md5('test_web') . '.json')
-]);
+header('Content-Type: application/json; charset=UTF-8');
+require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/auth.php';
+
+$authUser = verifyToken();
+if (!is_array($authUser) || strtolower((string) ($authUser['role'] ?? '')) !== 'admin') {
+    http_response_code(403);
+    echo json_encode(['status' => 'error', 'message' => 'Forbidden']);
+    exit;
+}
+
+http_response_code(410);
+echo json_encode(['status' => 'error', 'message' => 'Diagnostic endpoint disabled in production.']);

@@ -1,24 +1,165 @@
 <?php
 require_once '../cors.php';
 require_once __DIR__ . '/../includes/listings_cache.php';
+if (is_file(__DIR__ . '/../includes/RateLimiter.php')) {
+    require_once __DIR__ . '/../includes/RateLimiter.php';
+}
+if (is_file(__DIR__ . '/../includes/client_ip.php')) {
+    require_once __DIR__ . '/../includes/client_ip.php';
+}
+require_once '../db.php';
+if (is_file(__DIR__ . '/../auth.php')) {
+    require_once __DIR__ . '/../auth.php';
+}
 
 $method = $_SERVER['REQUEST_METHOD'];
-$skipCache = isset($_GET['nocache']) && (string) $_GET['nocache'] === '1';
-$listingsQueryKey = isset($_GET['id'])
-    ? 'id=' . (string) $_GET['id']
-    : (string) ($_SERVER['QUERY_STRING'] ?? '');
+$listingsQueryKey = '';
 
-if ($method === 'GET' && !$skipCache) {
-    $cached = listings_cache_get($listingsQueryKey);
-    if (is_array($cached)) {
-        listings_cache_send($cached, true);
+/**
+ * Verify HMAC-SHA256 signature sent by the HouseRent Flutter app.
+ * Blocks direct browser / scraper / curl hits to the listings API.
+ */
+function verify_app_request_signature(string $method): bool {
+    $tsRaw = trim((string) ($_SERVER['HTTP_X_APP_TIMESTAMP'] ?? ''));
+    $sigRaw = strtolower(trim((string) ($_SERVER['HTTP_X_APP_SIGNATURE'] ?? '')));
+
+    if (($tsRaw === '' || $sigRaw === '') && function_exists('getallheaders')) {
+        foreach (getallheaders() as $name => $value) {
+            if (strcasecmp((string) $name, 'X-App-Timestamp') === 0 && $tsRaw === '') {
+                $tsRaw = trim((string) $value);
+            } elseif (strcasecmp((string) $name, 'X-App-Signature') === 0 && $sigRaw === '') {
+                $sigRaw = strtolower(trim((string) $value));
+            }
+        }
+    }
+
+    if ($tsRaw === '' || $sigRaw === '' || !ctype_digit($tsRaw)) {
+        return false;
+    }
+
+    $secret = defined('APP_REQUEST_SECRET') && trim((string) APP_REQUEST_SECRET) !== ''
+        ? (string) APP_REQUEST_SECRET
+        : 'HR_Afr1ca_AppSig_2026_v1_9xK4mP8qW2';
+    $canonical = $tsRaw . ':' . strtoupper($method) . ':/php_backend/api/properties/index.php';
+    $expected = hash_hmac('sha256', $canonical, $secret);
+    return hash_equals($expected, $sigRaw);
+}
+
+// Enforce app signature + per-IP rate limit on public GET requests.
+if ($method === 'GET') {
+    if (class_exists('RateLimiter')) {
+        try {
+            $ip = function_exists('hr_client_ip') ? hr_client_ip() : ($_SERVER['REMOTE_ADDR'] ?? 'unknown');
+            $limiter = new RateLimiter(120, 60);
+            if (!$limiter->check('properties_get_' . $ip)) {
+                http_response_code(429);
+                echo json_encode(['message' => 'Too many requests. Please slow down.']);
+                exit();
+            }
+        } catch (Throwable $e) {
+            // Do not break listings if rate limit storage is not writable.
+        }
+    }
+    if (!verify_app_request_signature($method)) {
+        http_response_code(403);
+        echo json_encode(['message' => 'Forbidden']);
         exit();
     }
 }
 
-require_once '../db.php';
-if ($method !== 'GET') {
-    require_once '../auth.php';
+/**
+ * Strict public property field whitelist: guarantees no internal or client columns ever leak.
+ */
+function strip_private_contact_fields(array &$property, bool $allowDealerPhone = false): void {
+    $allowed = [
+        'id' => true,
+        'dealer_id' => true,
+        'title' => true,
+        'description' => true,
+        'price' => true,
+        'currency' => true,
+        'location' => true,
+        'city' => true,
+        'country' => true,
+        'address' => true,
+        'bedrooms' => true,
+        'bathrooms' => true,
+        'area' => true,
+        'size' => true,
+        'property_type' => true,
+        'listing_purpose' => true,
+        'status' => true,
+        'is_featured' => true,
+        'is_available' => true,
+        'is_occupied' => true,
+        'is_verified' => true,
+        'views' => true,
+        'latitude' => true,
+        'longitude' => true,
+        'video_url' => true,
+        'amenities' => true,
+        'features' => true,
+        'furnishing' => true,
+        'deposit' => true,
+        'created_at' => true,
+        'updated_at' => true,
+        'dealer_name' => true,
+        'images' => true,
+        'main_image' => true,
+    ];
+    if ($allowDealerPhone) {
+        $allowed['dealer_phone'] = true;
+    }
+    $property = array_intersect_key($property, $allowed);
+    $property['contact_locked'] = !$allowDealerPhone;
+}
+
+/**
+ * Returns true only when the authenticated caller is allowed to see dealer_phone:
+ * active Tenant Pro subscriber, admin, or the property's own dealer.
+ */
+function caller_can_view_contact(PDO $conn, ?array $authUser, int $propertyDealerId): bool {
+    if (!is_array($authUser) || empty($authUser['id'])) {
+        return false;
+    }
+    $uid = (int) $authUser['id'];
+    $role = strtolower(trim((string) ($authUser['role'] ?? '')));
+    if ($role === 'admin' || ($propertyDealerId > 0 && $uid === $propertyDealerId)) {
+        return true;
+    }
+    try {
+        $stmt = $conn->prepare(
+            "SELECT 1 FROM premium_contacts
+              WHERE user_id = ? AND status = 'active'
+                AND expires_at IS NOT NULL AND expires_at > NOW()
+              LIMIT 1"
+        );
+        $stmt->execute([$uid]);
+        return (bool) $stmt->fetchColumn();
+    } catch (Throwable $e) {
+        return false;
+    }
+}
+
+$authUserForGet = null;
+if ($method === 'GET') {
+    if (isset($_GET['id']) && function_exists('verifyToken')) {
+        try {
+            $authUserForGet = verifyToken();
+        } catch (Throwable $e) {
+            $authUserForGet = null;
+        }
+    }
+    $stamp = listings_cache_stamp($conn);
+    // Use `pub2|` prefix so any old cache entries containing phone/email are never served.
+    $listingsQueryKey = 'pub2|' . (isset($_GET['id']) ? 'id=' . (string) $_GET['id'] : (string) ($_SERVER['QUERY_STRING'] ?? '')) . '|v=' . $stamp;
+    if (!isset($_GET['id']) || $authUserForGet === null) {
+        $cached = listings_cache_get($listingsQueryKey);
+        if (is_array($cached)) {
+            listings_cache_send($cached, true);
+            exit();
+        }
+    }
 }
 
 /**
@@ -79,6 +220,9 @@ function attach_property_images(array &$property, array $images) {
     format_video_url_on_property($property);
 }
 
+// Read-heavy GET queries automatically route to a configured MySQL read replica (or primary $conn).
+$readConn = ($method === 'GET' && function_exists('hr_db_read')) ? hr_db_read() : $conn;
+
 if ($method === 'GET') {
     if (isset($_GET['id'])) {
         // Get single property
@@ -111,25 +255,38 @@ if ($method === 'GET') {
             $images = $imgStmt->fetchAll(PDO::FETCH_ASSOC);
             attach_property_images($property, $images);
 
+            // Protect dealer/client contact details: only paid Tenant Pro, admin, or owner can see dealer_phone.
+            $canSeeContact = caller_can_view_contact(
+                $conn,
+                $authUserForGet,
+                (int) ($property['dealer_id'] ?? 0)
+            );
+            if ($canSeeContact) {
+                strip_private_contact_fields($property, true);
+                header('Cache-Control: private, no-store');
+                echo json_encode(
+                    ["status" => "success", "data" => [$property]],
+                    JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+                );
+                exit();
+            }
+
+            strip_private_contact_fields($property, false);
             $payload = json_encode(
                 ["status" => "success", "data" => [$property]],
                 JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
             );
-            if (!$skipCache) {
-                $wrap = listings_cache_put($listingsQueryKey, $payload);
-                listings_cache_send($wrap, false);
-                exit();
-            }
-            echo $payload;
+            $wrap = listings_cache_put($listingsQueryKey, $payload);
+            listings_cache_send($wrap, false);
         } catch (Exception $e) {
             http_response_code(500);
             echo json_encode(["message" => "Server error"]);
         }
     } else {
-        // Get all properties with filters — same query params / response as before.
+        // Get all properties with filters — public feed NEVER exposes dealer/client phone or email.
         try {
             $query = "
-                SELECT p.*, u.name as dealer_name, u.phone as dealer_phone, u.email as dealer_email
+                SELECT p.*, u.name as dealer_name
                 FROM properties p
                 JOIN users u ON p.dealer_id = u.id
                 JOIN dealers d ON d.user_id = p.dealer_id
@@ -140,9 +297,23 @@ if ($method === 'GET') {
             ";
             $params = [];
 
-            if (isset($_GET['location'])) {
+            if (isset($_GET['location']) && trim((string) $_GET['location']) !== '') {
+                $loc = '%' . trim((string) $_GET['location']) . '%';
+                $query .= " AND (p.city LIKE ? OR p.location LIKE ? OR p.country LIKE ?)";
+                $params[] = $loc;
+                $params[] = $loc;
+                $params[] = $loc;
+            }
+            if (isset($_GET['city']) && trim((string) $_GET['city']) !== '') {
                 $query .= " AND p.city LIKE ?";
-                $params[] = "%" . $_GET['location'] . "%";
+                $params[] = "%" . trim((string) $_GET['city']) . "%";
+            }
+            if (isset($_GET['country']) && trim((string) $_GET['country']) !== '') {
+                $country = trim((string) $_GET['country']);
+                // Exact-ish match so "Zambia" does not pull "Zimbabwe".
+                $query .= " AND (p.country = ? OR p.country LIKE ?)";
+                $params[] = $country;
+                $params[] = $country . '%';
             }
             if (isset($_GET['minPrice'])) {
                 $query .= " AND p.price >= ?";
@@ -175,7 +346,7 @@ if ($method === 'GET') {
                 $params[] = $_GET['dealer_id'];
             }
 
-            $query .= " ORDER BY p.created_at DESC";
+            $query .= " ORDER BY p.created_at DESC, p.id DESC";
 
             $stmt = $conn->prepare($query);
             $stmt->execute($params);
@@ -209,6 +380,7 @@ if ($method === 'GET') {
             foreach ($properties as &$prop) {
                 $images = $imagesByProperty[$prop['id']] ?? [];
                 attach_property_images($prop, $images);
+                strip_private_contact_fields($prop);
             }
             unset($prop);
 
@@ -216,12 +388,8 @@ if ($method === 'GET') {
                 ["status" => "success", "data" => $properties],
                 JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
             );
-            if (!$skipCache) {
-                $wrap = listings_cache_put($listingsQueryKey, $payload);
-                listings_cache_send($wrap, false);
-                exit();
-            }
-            echo $payload;
+            $wrap = listings_cache_put($listingsQueryKey, $payload);
+            listings_cache_send($wrap, false);
         } catch (Exception $e) {
             http_response_code(500);
             echo json_encode(["message" => "Server error"]);

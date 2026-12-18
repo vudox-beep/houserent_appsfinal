@@ -167,6 +167,11 @@ class DriverIdentity
         if ($value === '') {
             return null;
         }
+        // Always return a time-limited gated URL (ID docs are not public static files).
+        $gated = self::gatedUrl($value);
+        if ($gated !== null) {
+            return $gated;
+        }
         if (str_starts_with($value, 'http://') || str_starts_with($value, 'https://')) {
             return $value;
         }
@@ -176,6 +181,77 @@ class DriverIdentity
         }
 
         return 'https://houseforrent.site/'.$value;
+    }
+
+    /**
+     * Same HMAC scheme as house/includes/hr_verify_doc.php + serve_verify_doc.php.
+     */
+    public static function gatedUrl(string $path, int $ttlSeconds = 21600): ?string
+    {
+        $path = str_replace('\\', '/', trim($path));
+        if ($path === '') {
+            return null;
+        }
+        if (preg_match('#^https?://[^/]+/(.+)$#i', $path, $m)) {
+            $path = $m[1];
+        }
+        $path = ltrim($path, '/');
+        if (! preg_match('#(?:^|/)assets/images/(dealer_docs|driver_docs)/([^/]+)$#', $path, $m)
+            && ! preg_match('#^(dealer_docs|driver_docs)/([^/]+)$#', $path, $m)) {
+            return null;
+        }
+        $folder = $m[1];
+        $file = $m[2];
+        $expires = time() + max(300, $ttlSeconds);
+        $sig = substr(hash_hmac('sha256', strtolower($folder).'|'.$file.'|'.$expires, self::verifyDocSecret()), 0, 32);
+        $q = http_build_query([
+            'f' => $file,
+            'dir' => $folder,
+            'e' => $expires,
+            's' => $sig,
+        ]);
+
+        return 'https://houseforrent.site/serve_verify_doc.php?'.$q;
+    }
+
+    private static function verifyDocSecret(): string
+    {
+        $env = env('HR_VERIFY_DOC_SECRET');
+        if (is_string($env) && $env !== '') {
+            return $env;
+        }
+        $dbPass = (string) env('DB_PASSWORD', '');
+        if ($dbPass === '') {
+            $dbPass = (string) config('database.connections.mysql.password', '');
+        }
+        if ($dbPass === '') {
+            $dbPass = self::dbPassFromHouseConfig();
+        }
+        // Must match house/config HR_VERIFY_DOC_SECRET / hr_verify_doc.php derivation.
+        return hash('sha256', 'houserent.africa|verify_docs|v1|'.$dbPass);
+    }
+
+    private static function dbPassFromHouseConfig(): string
+    {
+        foreach ([
+            dirname(base_path(), 2).'/house/config/config.php',
+            dirname(base_path(), 3).'/house/config/config.php',
+            dirname(base_path(), 2).'/config/config.php',
+            base_path('../../house/config/config.php'),
+        ] as $path) {
+            if (! is_file($path)) {
+                continue;
+            }
+            $contents = @file_get_contents($path);
+            if ($contents === false) {
+                continue;
+            }
+            if (preg_match("/define\s*\(\s*['\"]DB_PASS['\"]\s*,\s*['\"]([^'\"]*)['\"]\s*\)/", $contents, $m)) {
+                return (string) $m[1];
+            }
+        }
+
+        return '';
     }
 
     public static function storeImage(UploadedFile $file, int $driverId, string $kind): string

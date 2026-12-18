@@ -3,6 +3,8 @@ import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/api_service.dart';
 import '../services/notification_service.dart';
+import '../services/session_storage.dart';
+import '../utils/app_error.dart';
 import 'home_screen.dart'; // To use PropertyCard
 
 class ZedBineScreen extends StatefulWidget {
@@ -46,10 +48,10 @@ class _ZedBineScreenState extends State<ZedBineScreen> {
 
   Future<void> _checkLoginStatus() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token');
+    final token = await SessionStorage.getToken();
     final role = prefs.getString('role');
 
-    if (token != null && token.isNotEmpty) {
+    if (token.isNotEmpty) {
       if (mounted) {
         setState(() {
           _isLoggedIn = true;
@@ -132,9 +134,13 @@ class _ZedBineScreenState extends State<ZedBineScreen> {
         setState(() {
           _isLoading = false;
         });
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Failed to load services: $e')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              AppError.userMessage(e, fallback: AppError.networkErrorMessage),
+            ),
+          ),
+        );
       }
     }
   }

@@ -1,18 +1,27 @@
 <?php
+require_once __DIR__ . '/../../includes/hr_cors.php';
+if (function_exists('hr_apply_cors')) { hr_apply_cors(); }
 header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: POST, GET, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type, Authorization');
  require_once '../../db.php'; 
  require_once '../../auth.php';
  require_once '../../includes/LencoAPI.php';
+if (!defined('SITE_URL')) {
+    define('SITE_URL', 'https://houseforrent.site');
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit();
 }
 
-$authUser = authorize(['dealer', 'admin']);
+if (!isset($conn) || !($conn instanceof PDO)) {
+    echo json_encode(['status' => 'error', 'message' => 'Database connection failed']);
+    exit;
+}
+
+$authUser = authorize(['dealer', 'agent', 'company', 'admin']);
 $token_dealer_id = (int)$authUser['id'];
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST' && $_SERVER['REQUEST_METHOD'] !== 'GET') {
@@ -42,10 +51,6 @@ if ($action === 'get_tenants') {
         echo json_encode(['status' => 'error', 'message' => 'Dealer ID is required']);
         exit;
     }
-
-    $db = new Database();
-    $conn = $db->connect();
-
     try {
         // Fetch Existing Tenants
         $sql_tenants = "SELECT r.*, u.name as tenant_name, u.email as tenant_email, u.phone as tenant_phone, p.title as property_title 
@@ -211,10 +216,6 @@ if ($action === 'verify_payment') {
         echo json_encode(['status' => 'error', 'message' => 'Missing required fields or invalid status']);
         exit;
     }
-
-    $db = new Database();
-    $conn = $db->connect();
-
     // Verify payment belongs to this dealer's tenant
     $sql_verify = "SELECT rp.id, rp.receipt_image FROM rent_payments rp 
                    JOIN rentals r ON rp.rental_id = r.id 
@@ -265,10 +266,6 @@ if (empty($dealer_id) || empty($email) || empty($property_id) || empty($rent_amo
     ]);
     exit;
 }
-
-$db = new Database();
-$conn = $db->connect();
-
 // 1. Check Dealer Subscription & Verification Status
 $stmt_user = $conn->prepare("SELECT u.identity_verified, d.subscription_status, d.subscription_expiry 
                              FROM users u 

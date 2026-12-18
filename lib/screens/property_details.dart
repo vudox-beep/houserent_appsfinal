@@ -7,7 +7,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'dealer/dealer_payment_webview_screen.dart';
+import '../widgets/tenant_pro_payment_sheet.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 import 'package:chewie/chewie.dart';
@@ -16,11 +16,11 @@ import 'dart:convert';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/api_service.dart';
+import '../services/session_storage.dart';
 import '../services/notification_service.dart';
 import '../utils/app_error.dart';
 import '../widgets/skeleton_loader.dart';
 import '../screens/home_screen.dart';
-import 'dealer/dealer_payment_webview_screen.dart';
 
 class PropertyDetailsScreen extends StatefulWidget {
   final int propertyId;
@@ -223,7 +223,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
 
   Future<void> _checkLoginStatus() async {
     final prefs = await SharedPreferences.getInstance();
-    final token = prefs.getString('token');
+    final token = await SessionStorage.getToken();
     final role = prefs.getString('role');
 
     if (token != null && token.isNotEmpty) {
@@ -414,7 +414,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'One-time fee: ZMW $_dynamicPrice',
+                        'Monthly subscription: ZMW $_dynamicPrice / month',
                         style: TextStyle(
                           fontWeight: FontWeight.bold,
                           fontSize: 16,
@@ -427,7 +427,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
               ),
               const SizedBox(height: 16),
               Text(
-                'Unlock direct contact details for all listings and get premium features forever!',
+                'Unlock direct contact details for all listings while your subscription is active.',
                 style: TextStyle(color: secondaryTextColor, height: 1.4),
               ),
               const SizedBox(height: 12),
@@ -444,7 +444,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                 textColor: primaryTextColor,
               ),
               _buildBenefitRow(
-                'Pay once for this account, access forever',
+                'Valid for 1 month; renew to keep access',
                 textColor: primaryTextColor,
               ),
             ],
@@ -495,24 +495,58 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
 
       if (!mounted) return;
 
-      final url =
-          'https://houseforrent.site/api/tenant_contact_payment.php?action=pay_page&user_id=$_currentUserId&phone=${Uri.encodeComponent(phone)}&email=${Uri.encodeComponent(email)}&name=${Uri.encodeComponent(name)}';
-
-      Navigator.of(context)
-          .push(
-            MaterialPageRoute(
-              builder: (context) => DealerPaymentWebviewScreen(url: url),
-            ),
-          )
-          .then((_) async {
+      final paid = await TenantProPaymentSheet.show(
+        context: context,
+        userId: _currentUserId,
+        initialPhone: phone,
+        initialEmail: email,
+        initialName: name,
+      );
+      if (!mounted) return;
+      if (paid) {
+        setState(() => _hasPaidContactAccess = true);
+        try {
+          final refreshed = await ApiService.fetchPropertyDetails(
+            widget.propertyId.toString(),
+          );
+          if (mounted) {
+            setState(() => _property = refreshed);
+          }
+        } catch (_) {}
+        if (mounted) onPaidSuccess();
+      } else {
+        await _checkContactAccessStatus();
+        if (mounted && _hasPaidContactAccess) {
+          try {
+            final refreshed = await ApiService.fetchPropertyDetails(
+              widget.propertyId.toString(),
+            );
             if (mounted) {
-              await _checkContactAccessStatus();
-              if (_hasPaidContactAccess) {
-                onPaidSuccess();
-              }
+              setState(() => _property = refreshed);
             }
-          });
+          } catch (_) {}
+          if (mounted) onPaidSuccess();
+        }
+      }
     }
+  }
+
+  String _exactPropertyLocation(Map<String, dynamic> prop) {
+    final rawLoc = (prop['location'] ?? prop['address'] ?? '').toString().trim();
+    final rawCity = (prop['city'] ?? '').toString().trim();
+    final rawCountry = (prop['country'] ?? '').toString().trim();
+    if (rawLoc.isNotEmpty) {
+      if (rawCity.isNotEmpty &&
+          !rawLoc.toLowerCase().contains(rawCity.toLowerCase())) {
+        return '$rawLoc, $rawCity';
+      }
+      return rawLoc;
+    }
+    if (rawCity.isNotEmpty && rawCountry.isNotEmpty) {
+      return '$rawCity, $rawCountry';
+    }
+    if (rawCity.isNotEmpty) return rawCity;
+    return 'Unknown Location';
   }
 
   Widget _buildBenefitRow(String text, {Color textColor = Colors.black87}) {
@@ -1426,9 +1460,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
     final title = _property!['title'] ?? 'Property';
     final currency = _property!['currency'] ?? 'ZMW';
     final price = _property!['price']?.toString() ?? '0';
-    final location = _property!['city'] != null && _property!['country'] != null
-        ? '${_property!['city']}, ${_property!['country']}'
-        : (_property!['location'] ?? 'Unknown Location');
+    final location = _exactPropertyLocation(_property!);
 
     final encodedId = base64Encode(
       utf8.encode(widget.propertyId.toString()),
@@ -1472,9 +1504,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
     final title = _property!['title'] ?? 'Property';
     final currency = _property!['currency'] ?? 'ZMW';
     final price = _property!['price']?.toString() ?? '0';
-    final location = _property!['city'] != null && _property!['country'] != null
-        ? '${_property!['city']}, ${_property!['country']}'
-        : (_property!['location'] ?? 'Unknown Location');
+    final location = _exactPropertyLocation(_property!);
 
     final encodedId = base64Encode(
       utf8.encode(widget.propertyId.toString()),
@@ -1699,6 +1729,8 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
         title: GestureDetector(
           onTap: () => context.go('/home'),
           child: AppBrand(
+            compact: true,
+            showName: MediaQuery.sizeOf(context).width >= 380,
             textColor: isDark ? const Color(0xFFFFC107) : Colors.white,
           ),
         ),
@@ -1744,15 +1776,6 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                 );
               },
             ),
-          IconButton(
-            icon: Icon(
-              _isSaved ? Icons.favorite : Icons.favorite_border,
-              color: _isSaved
-                  ? Colors.red
-                  : (isDark ? const Color(0xFFFFC107) : Colors.white),
-            ),
-            onPressed: _toggleFavorite,
-          ),
         ],
       ),
       body: SingleChildScrollView(
@@ -2043,11 +2066,7 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                   final ref =
                       '#${_property!['id']?.toString().padLeft(6, '0') ?? '000000'}';
                   // Purpose moves down below typeLower
-                  final location =
-                      _property!['city'] != null &&
-                          _property!['country'] != null
-                      ? '${_property!['city']}, ${_property!['country']}'
-                      : (_property!['location'] ?? 'Unknown Location');
+                  final location = _exactPropertyLocation(_property!);
                   final beds = _property!['bedrooms']?.toString() ?? '';
                   final baths = _property!['bathrooms']?.toString() ?? '';
                   final size =
@@ -2078,17 +2097,16 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                   final price = _property!['price']?.toString() ?? '0';
 
                   final mainContent = Container(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.fromLTRB(18, 18, 18, 22),
                     decoration: BoxDecoration(
-                      color: isDark ? const Color(0xFF1E1E1E) : Colors.white,
-                      // Removed border radius and borders so it touches edges cleanly on mobile
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.02),
-                          blurRadius: 10,
-                          offset: const Offset(0, 4),
+                      color: isDark ? const Color(0xFF181B22) : Colors.white,
+                      border: Border(
+                        bottom: BorderSide(
+                          color: isDark
+                              ? Colors.white.withOpacity(0.08)
+                              : const Color(0xFFE8ECF2),
                         ),
-                      ],
+                      ),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2099,84 +2117,192 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 12,
-                                vertical: 6,
+                                vertical: 5,
                               ),
                               decoration: BoxDecoration(
                                 color: isDark
-                                    ? Colors.blue.withOpacity(0.2)
-                                    : Colors.blue.shade50,
-                                borderRadius: BorderRadius.circular(20),
+                                    ? const Color(0xFFFFD54F).withOpacity(0.16)
+                                    : const Color(0xFF0F766E).withOpacity(0.10),
+                                borderRadius: BorderRadius.circular(999),
                                 border: Border.all(
                                   color: isDark
-                                      ? Colors.blue.withOpacity(0.5)
-                                      : Colors.blue.shade100,
+                                      ? const Color(0xFFFFD54F).withOpacity(0.4)
+                                      : const Color(0xFF0F766E).withOpacity(0.25),
                                 ),
                               ),
                               child: Text(
                                 purpose,
                                 style: TextStyle(
                                   color: isDark
-                                      ? Colors.lightBlueAccent
-                                      : Colors.blue,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13,
+                                      ? const Color(0xFFFFD54F)
+                                      : const Color(0xFF0F766E),
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 12,
+                                  letterSpacing: 0.3,
                                 ),
                               ),
                             ),
-                            Text(
-                              'Ref: $ref',
-                              style: TextStyle(
-                                color: isDark ? Colors.white54 : Colors.black54,
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: isDark
+                                    ? Colors.white.withOpacity(0.06)
+                                    : const Color(0xFFF1F5F9),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                'Ref $ref',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: isDark
+                                      ? Colors.white60
+                                      : const Color(0xFF64748B),
+                                ),
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 14),
                         Text(
                           title,
                           style: TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.bold,
+                            fontSize: 22,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.3,
+                            height: 1.2,
                             color: isDark
                                 ? Colors.white
-                                : const Color(0xFF0F2041),
+                                : const Color(0xFF0F172A),
                           ),
                         ),
                         const SizedBox(height: 8),
                         Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Icon(
-                              Icons.location_on,
-                              color: Colors.redAccent,
-                              size: 18,
+                            Padding(
+                              padding: const EdgeInsets.only(top: 2),
+                              child: Icon(
+                                Icons.location_on_rounded,
+                                color: isDark
+                                    ? const Color(0xFFFFD54F)
+                                    : const Color(0xFF0F766E),
+                                size: 17,
+                              ),
                             ),
-                            const SizedBox(width: 4),
+                            const SizedBox(width: 5),
                             Expanded(
                               child: Text(
                                 location,
                                 style: TextStyle(
-                                  fontSize: 16,
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w500,
                                   color: isDark
                                       ? Colors.white70
-                                      : Colors.black54,
+                                      : const Color(0xFF475569),
                                 ),
                               ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 32),
+                        const SizedBox(height: 14),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 12,
+                          ),
+                          decoration: BoxDecoration(
+                            color: isDark
+                                ? Colors.white.withOpacity(0.05)
+                                : const Color(0xFFF8FAFC),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: isDark
+                                  ? Colors.white.withOpacity(0.08)
+                                  : const Color(0xFFE2E8F0),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    isService ? 'Service Rate' : 'Listed Price',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: isDark
+                                          ? Colors.white54
+                                          : const Color(0xFF64748B),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    isService
+                                        ? '$currency $price / service'
+                                        : '$currency $price',
+                                    style: TextStyle(
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: -0.3,
+                                      color: isDark
+                                          ? const Color(0xFFFFD54F)
+                                          : const Color(0xFF0F766E),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (type.isNotEmpty)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 5,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isDark
+                                        ? Colors.white.withOpacity(0.08)
+                                        : Colors.white,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: isDark
+                                          ? Colors.white12
+                                          : const Color(0xFFE2E8F0),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    type,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: isDark
+                                          ? Colors.white70
+                                          : const Color(0xFF334155),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 24),
 
                         Text(
                           'Overview',
                           style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.2,
                             color: isDark
                                 ? Colors.white
-                                : const Color(0xFF0F2041),
+                                : const Color(0xFF0F172A),
                           ),
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 12),
                         LayoutBuilder(
                           builder: (context, boxConstraints) {
                             final cardWidth =
@@ -3175,26 +3301,35 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
   Widget _buildAmenityChip(String text) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF2C2C2C) : Colors.grey.shade50,
-        borderRadius: BorderRadius.circular(20),
+        color: isDark
+            ? Colors.white.withOpacity(0.06)
+            : const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(999),
         border: Border.all(
-          color: isDark ? Colors.white12 : Colors.grey.shade200,
+          color: isDark
+              ? Colors.white.withOpacity(0.08)
+              : const Color(0xFFE2E8F0),
         ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Icon(Icons.check_circle, color: Colors.green, size: 12),
-          const SizedBox(width: 4),
+          Icon(
+            Icons.check_circle_rounded,
+            color: isDark ? const Color(0xFF4ADE80) : const Color(0xFF0F766E),
+            size: 14,
+          ),
+          const SizedBox(width: 5),
           Flexible(
             child: Text(
               text,
               style: TextStyle(
-                color: isDark ? Colors.white : Colors.black87,
-                fontSize: 10,
+                color: isDark ? Colors.white : const Color(0xFF1E293B),
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
               ),
               overflow: TextOverflow.ellipsis,
             ),
@@ -3295,12 +3430,14 @@ class _PropertyDetailsScreenState extends State<PropertyDetailsScreen> {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF2C2C2C) : Colors.grey.shade50,
-        borderRadius: BorderRadius.circular(12),
+        color: isDark ? const Color(0xFF1C2029) : const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: isDark ? Colors.white12 : Colors.grey.shade200,
+          color: isDark
+              ? Colors.white.withOpacity(0.08)
+              : const Color(0xFFE2E8F0),
         ),
       ),
       child: Column(
@@ -3555,32 +3692,42 @@ class _FeatureCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
       decoration: BoxDecoration(
-        color: isDark ? const Color(0xFF2C2C2C) : Colors.white,
-        borderRadius: BorderRadius.circular(10),
+        color: isDark ? const Color(0xFF1F2430) : const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: isDark ? Colors.white12 : Colors.grey.shade200,
+          color: isDark
+              ? Colors.white.withOpacity(0.08)
+              : const Color(0xFFE2E8F0),
         ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 6,
-            offset: const Offset(0, 2),
-          ),
-        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Icon(icon, color: const Color(0xFFFFC107), size: 22),
-          const SizedBox(height: 6),
+          Container(
+            padding: const EdgeInsets.all(7),
+            decoration: BoxDecoration(
+              color: isDark
+                  ? const Color(0xFFFFD54F).withOpacity(0.14)
+                  : const Color(0xFF0F766E).withOpacity(0.10),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              icon,
+              color: isDark
+                  ? const Color(0xFFFFD54F)
+                  : const Color(0xFF0F766E),
+              size: 18,
+            ),
+          ),
+          const SizedBox(height: 8),
           Text(
             label,
             style: TextStyle(
               fontWeight: FontWeight.w700,
-              color: isDark ? Colors.white : Colors.black87,
-              fontSize: 11,
+              color: isDark ? Colors.white : const Color(0xFF0F172A),
+              fontSize: 12,
             ),
             textAlign: TextAlign.center,
             overflow: TextOverflow.ellipsis,

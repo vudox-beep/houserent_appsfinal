@@ -10,9 +10,11 @@ import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/register_screen.dart';
 import 'screens/tenant/tenant_dashboard.dart';
+import 'screens/tenant/tenant_hunt_chat_screen.dart';
 import 'screens/tenant/rent_savings_screen.dart';
 import 'screens/tenant/tenant_rent_support_screen.dart';
 import 'screens/dealer/dealer_dashboard.dart';
+import 'screens/dealer/agent_request_chat_screen.dart';
 import 'screens/dealer/dealer_maintenance_screen.dart';
 import 'screens/dealer/company_details_screen.dart';
 import 'screens/rental_leases_screen.dart';
@@ -36,10 +38,15 @@ import 'screens/near_me_map_screen.dart';
 import 'screens/legal_document_screen.dart';
 import 'services/notification_service.dart';
 import 'services/firebase_messaging_service.dart';
+import 'services/activity_log_service.dart';
+import 'services/session_guard.dart';
 
 final ValueNotifier<ThemeMode> appThemeNotifier = ValueNotifier(
   ThemeMode.system,
 );
+
+final GlobalKey<ScaffoldMessengerState> rootScaffoldMessengerKey =
+    GlobalKey<ScaffoldMessengerState>();
 
 void setAppThemeMode(ThemeMode mode) {
   if (appThemeNotifier.value == mode) return;
@@ -100,6 +107,18 @@ Future<void> _bootstrapServices() async {
   } catch (error) {
     debugPrint('Firebase messaging failed to start: $error');
   }
+}
+
+void _attachAppActivityLogging(GoRouter router) {
+  String? lastPath;
+  router.routerDelegate.addListener(() {
+    try {
+      final path = router.routerDelegate.currentConfiguration.uri.path;
+      if (path.isEmpty || path == lastPath) return;
+      lastPath = path;
+      unawaited(ActivityLogService.pageView(path));
+    } catch (_) {}
+  });
 }
 
 final GoRouter _router = GoRouter(
@@ -203,6 +222,25 @@ final GoRouter _router = GoRouter(
       },
     ),
     GoRoute(
+      path: '/tenant-hunt-chat',
+      builder: (context, state) => const TenantHuntChatScreen(),
+    ),
+    GoRoute(
+      path: '/dealer-hunt-chat',
+      builder: (context, state) => Scaffold(
+        appBar: AppBar(
+          title: const Text(
+            'Messages',
+            style: TextStyle(fontWeight: FontWeight.w800),
+          ),
+          backgroundColor: const Color(0xFF5A3D31),
+          foregroundColor: Colors.white,
+          elevation: 0,
+        ),
+        body: const AgentRequestChatListScreen(seekerMode: false),
+      ),
+    ),
+    GoRoute(
       path: '/rent-savings',
       builder: (context, state) => const RentSavingsScreen(),
     ),
@@ -301,15 +339,110 @@ class HouseRentApp extends StatefulWidget {
   State<HouseRentApp> createState() => _HouseRentAppState();
 }
 
-class _HouseRentAppState extends State<HouseRentApp> {
+class _HouseRentAppState extends State<HouseRentApp>
+    with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    SessionGuard.bind(router: _router, messengerKey: rootScaffoldMessengerKey);
+    NotificationService.registerTapHandler(_handleNotificationTap);
+    _attachAppActivityLogging(_router);
     // Ask for notification/background permission after the first screen is
     // visible. Requesting too early (no Activity) skips the Android 13+ dialog.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       unawaited(_bootstrapServices());
+      unawaited(SessionGuard.checkStoredSession());
     });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  Future<void> _handleNotificationTap(Map<String, dynamic> data) async {
+    try {
+      final type = (data['type'] ?? '').toString().toLowerCase().trim();
+      final event = (data['event'] ?? '').toString().toLowerCase().trim();
+      final title = (data['title'] ?? '').toString().toLowerCase();
+      final body = (data['body'] ?? data['message'] ?? '').toString().toLowerCase();
+      final joined = '$type $event $title $body';
+      final requestId = (data['request_id'] ?? '').toString().trim();
+      final peerId = (data['peer_id'] ?? '').toString().trim();
+      final propertyId = (data['property_id'] ?? '').toString().trim();
+      final bookingId = (data['booking_id'] ?? '').toString().trim();
+
+      final prefs = await SharedPreferences.getInstance();
+      final role = (prefs.getString('role') ?? '').toLowerCase().trim();
+      final isProvider =
+          role == 'dealer' || role == 'agent' || role == 'company' || role == 'admin';
+
+      // 1. Private Inbox / Chat messages -> jump straight to Inbox
+      final isInboxChat =
+          type.contains('chat') ||
+          type.contains('inbox') ||
+          type.contains('direct_message') ||
+          type.contains('private_message') ||
+          joined.contains('inbox') ||
+          joined.contains('private message') ||
+          joined.contains('sent you a message') ||
+          joined.contains('new message from') ||
+          (peerId.isNotEmpty && peerId != '0');
+      if (isInboxChat) {
+        _router.push(isProvider ? '/dealer-hunt-chat' : '/tenant-hunt-chat');
+        return;
+      }
+
+      // 2. House Hunt Comments / Replies -> jump straight to House Hunt feed & comments
+      final isHouseHuntComment =
+          type.contains('house_hunt') ||
+          type.contains('tenant_request') ||
+          type.contains('comment') ||
+          type.contains('reply') ||
+          joined.contains('house hunt') ||
+          joined.contains('house request') ||
+          joined.contains('replied to your') ||
+          joined.contains('commented on') ||
+          (requestId.isNotEmpty && requestId != '0');
+      if (isHouseHuntComment) {
+        _router.push('/tenant-requests');
+        return;
+      }
+
+      // 3. Property / New Listing -> jump straight to Property Details
+      if (propertyId.isNotEmpty && propertyId != '0') {
+        _router.push('/property/$propertyId');
+        return;
+      }
+
+      // 4. Rent Savings -> jump straight to Rent Savings
+      if (type.contains('savings') || joined.contains('rent savings')) {
+        _router.push('/rent-savings');
+        return;
+      }
+
+      // 5. Moving / Booking -> jump straight to Moving
+      if (type.contains('moving') || (bookingId.isNotEmpty && bookingId != '0')) {
+        _router.push('/moving');
+        return;
+      }
+
+      // 6. Default -> Notifications screen
+      _router.push('/notifications');
+    } catch (_) {
+      try {
+        _router.push('/notifications');
+      } catch (_) {}
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(SessionGuard.checkStoredSession());
+    }
   }
 
   @override
@@ -320,138 +453,257 @@ class _HouseRentAppState extends State<HouseRentApp> {
         return MaterialApp.router(
           title: 'HouseRent Africa',
           debugShowCheckedModeBanner: false,
+          scaffoldMessengerKey: rootScaffoldMessengerKey,
           themeMode: currentMode,
           themeAnimationDuration: Duration.zero,
           theme: ThemeData(
+            useMaterial3: true,
             brightness: Brightness.light,
-            scaffoldBackgroundColor: const Color(0xFFF9FAFB),
-            primaryColor: const Color(0xFFFFD700),
+            scaffoldBackgroundColor: Colors.white,
+            primaryColor: const Color(0xFFFFC107),
             colorScheme: ColorScheme.fromSeed(
-              seedColor: const Color(0xFFFFD700),
-              primary: const Color(0xFFFFD700),
-              secondary: Colors.black87,
+              seedColor: const Color(0xFF0F766E),
+              primary: const Color(0xFF0F766E),
+              secondary: const Color(0xFFFFC107),
+              surface: Colors.white,
             ),
             appBarTheme: const AppBarTheme(
               backgroundColor: Colors.white,
-              foregroundColor: Colors.black87,
+              foregroundColor: Color(0xFF0F172A),
               elevation: 0,
               surfaceTintColor: Colors.transparent,
               shadowColor: Colors.transparent,
               scrolledUnderElevation: 0,
+              titleTextStyle: TextStyle(
+                color: Color(0xFF0F172A),
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
+              ),
             ),
             bottomNavigationBarTheme: const BottomNavigationBarThemeData(
               backgroundColor: Colors.white,
-              selectedItemColor: Color(0xFFFFD700),
-              unselectedItemColor: Colors.black54,
-              elevation: 8,
+              selectedItemColor: Color(0xFF0F766E),
+              unselectedItemColor: Color(0xFF64748B),
+              selectedLabelStyle: TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 11.5,
+              ),
+              unselectedLabelStyle: TextStyle(
+                fontWeight: FontWeight.w500,
+                fontSize: 11,
+              ),
+              elevation: 0,
               type: BottomNavigationBarType.fixed,
             ),
-            cardTheme: const CardThemeData(
+            cardTheme: CardThemeData(
               color: Colors.white,
               surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: const BorderSide(color: Color(0xFFE8ECF2)),
+              ),
             ),
             elevatedButtonTheme: ElevatedButtonThemeData(
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFFFD700),
-                foregroundColor: Colors.black87,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
+                backgroundColor: const Color(0xFFFFC107),
+                foregroundColor: const Color(0xFF0F172A),
+                elevation: 0,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 12,
                 ),
+                textStyle: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 14,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+            inputDecorationTheme: InputDecorationTheme(
+              filled: true,
+              fillColor: Colors.white,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 14,
+              ),
+              labelStyle: const TextStyle(color: Color(0xFF475569)),
+              hintStyle: const TextStyle(color: Color(0xFF94A3B8)),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: const BorderSide(
+                  color: Color(0xFF0F766E),
+                  width: 1.6,
+                ),
+              ),
+            ),
+            dividerTheme: const DividerThemeData(color: Color(0xFFE2E8F0)),
+            dialogTheme: DialogThemeData(
+              backgroundColor: Colors.white,
+              surfaceTintColor: Colors.transparent,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+              ),
+              titleTextStyle: const TextStyle(
+                color: Color(0xFF0F172A),
+                fontSize: 19,
+                fontWeight: FontWeight.w700,
+              ),
+              contentTextStyle: const TextStyle(
+                color: Color(0xFF475569),
+                fontSize: 15,
               ),
             ),
           ),
           darkTheme: ThemeData(
+            useMaterial3: true,
             brightness: Brightness.dark,
-            scaffoldBackgroundColor: const Color(0xFF121212),
-            primaryColor: const Color(0xFFFFD700),
+            scaffoldBackgroundColor: const Color(0xFF0F1117),
+            primaryColor: const Color(0xFFFFD54F),
             colorScheme: ColorScheme.fromSeed(
               brightness: Brightness.dark,
-              seedColor: const Color(0xFFFFD700),
-              primary: const Color(0xFFFFD700),
+              seedColor: const Color(0xFFFFD54F),
+              primary: const Color(0xFFFFD54F),
               secondary: Colors.white70,
-              surface: const Color(0xFF1E1E1E),
+              surface: const Color(0xFF181B22),
             ),
             appBarTheme: const AppBarTheme(
-              backgroundColor: Color(0xFF1E1E1E),
+              backgroundColor: Color(0xFF181B22),
               foregroundColor: Colors.white,
               elevation: 0,
               surfaceTintColor: Colors.transparent,
               shadowColor: Colors.transparent,
               scrolledUnderElevation: 0,
+              titleTextStyle: TextStyle(
+                color: Colors.white,
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                letterSpacing: -0.2,
+              ),
             ),
             bottomNavigationBarTheme: const BottomNavigationBarThemeData(
-              backgroundColor: Color(0xFF1E1E1E),
-              selectedItemColor: Color(0xFFFFD700),
+              backgroundColor: Color(0xFF181B22),
+              selectedItemColor: Color(0xFFFFD54F),
               unselectedItemColor: Colors.white54,
-              elevation: 8,
+              selectedLabelStyle: TextStyle(
+                fontWeight: FontWeight.w700,
+                fontSize: 11.5,
+              ),
+              unselectedLabelStyle: TextStyle(
+                fontWeight: FontWeight.w500,
+                fontSize: 11,
+              ),
+              elevation: 0,
               type: BottomNavigationBarType.fixed,
             ),
-            cardTheme: const CardThemeData(
-              color: Color(0xFF1E1E1E),
+            cardTheme: CardThemeData(
+              color: const Color(0xFF181B22),
               surfaceTintColor: Colors.transparent,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16),
+                side: BorderSide(color: Colors.white.withOpacity(0.08)),
+              ),
             ),
             elevatedButtonTheme: ElevatedButtonThemeData(
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFFFD700),
-                foregroundColor: Colors.black87,
+                backgroundColor: const Color(0xFFFFD54F),
+                foregroundColor: const Color(0xFF0F172A),
+                elevation: 0,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 18,
+                  vertical: 12,
+                ),
+                textStyle: const TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 14,
+                ),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(12),
                 ),
               ),
             ),
             filledButtonTheme: FilledButtonThemeData(
               style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFFFFD700),
-                foregroundColor: Colors.black87,
+                backgroundColor: const Color(0xFFFFD54F),
+                foregroundColor: const Color(0xFF0F172A),
                 disabledBackgroundColor: Colors.white12,
                 disabledForegroundColor: Colors.white38,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
             ),
             outlinedButtonTheme: OutlinedButtonThemeData(
               style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFFFFD700),
-                side: const BorderSide(color: Color(0xFFFFD700)),
+                foregroundColor: const Color(0xFFFFD54F),
+                side: const BorderSide(color: Color(0xFFFFD54F)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
             ),
             textButtonTheme: TextButtonThemeData(
               style: TextButton.styleFrom(
-                foregroundColor: const Color(0xFFFFD700),
+                foregroundColor: const Color(0xFFFFD54F),
               ),
             ),
             inputDecorationTheme: InputDecorationTheme(
               filled: true,
-              fillColor: const Color(0xFF2A2A2A),
+              fillColor: const Color(0xFF222631),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 14,
+              ),
               labelStyle: const TextStyle(color: Colors.white70),
               hintStyle: const TextStyle(color: Colors.white38),
               prefixIconColor: Colors.white60,
               suffixIconColor: Colors.white60,
               enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
-                borderSide: const BorderSide(color: Colors.white24),
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: Colors.white.withOpacity(0.14)),
               ),
               focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(12),
                 borderSide: const BorderSide(
-                  color: Color(0xFFFFD700),
-                  width: 1.5,
+                  color: Color(0xFFFFD54F),
+                  width: 1.6,
                 ),
               ),
             ),
-            dividerTheme: const DividerThemeData(color: Colors.white12),
-            popupMenuTheme: const PopupMenuThemeData(
-              color: Color(0xFF2C2C2C),
-              surfaceTintColor: Colors.transparent,
-              textStyle: TextStyle(color: Colors.white),
+            dividerTheme: DividerThemeData(
+              color: Colors.white.withOpacity(0.08),
             ),
-            dialogTheme: const DialogThemeData(
-              backgroundColor: Color(0xFF2C2C2C),
+            popupMenuTheme: PopupMenuThemeData(
+              color: const Color(0xFF1F2430),
               surfaceTintColor: Colors.transparent,
-              titleTextStyle: TextStyle(
-                color: Colors.white,
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
               ),
-              contentTextStyle: TextStyle(color: Colors.white70, fontSize: 16),
+              textStyle: const TextStyle(color: Colors.white),
+            ),
+            dialogTheme: DialogThemeData(
+              backgroundColor: const Color(0xFF1C2029),
+              surfaceTintColor: Colors.transparent,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+              ),
+              titleTextStyle: const TextStyle(
+                color: Colors.white,
+                fontSize: 19,
+                fontWeight: FontWeight.w700,
+              ),
+              contentTextStyle: const TextStyle(
+                color: Colors.white70,
+                fontSize: 15,
+              ),
             ),
           ),
           routerConfig: _router,

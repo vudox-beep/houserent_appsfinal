@@ -1,4 +1,15 @@
 <?php
+if (is_file(__DIR__ . '/../../includes/hr_cors.php')) {
+    require_once __DIR__ . '/../../includes/hr_cors.php';
+}
+if (function_exists('hr_apply_cors')) {
+    hr_apply_cors();
+} else {
+    header('Access-Control-Allow-Origin: *');
+}
+if (is_file(__DIR__ . '/../../includes/listings_cache.php')) {
+    require_once __DIR__ . '/../../includes/listings_cache.php';
+}
 ob_start();
 ini_set('display_errors', 0);
 error_reporting(E_ALL);
@@ -12,8 +23,59 @@ function json_response(array $payload, int $code = 200): void {
     exit;
 }
 
+function normalize_property_type($value): ?string {
+    $type = strtolower(trim((string) $value));
+    $type = preg_replace('/\\s+/', ' ', str_replace(['_', '-'], ' ', $type));
+    $aliases = [
+        'house' => 'house',
+        'apartment' => 'apartment',
+        'flat' => 'flat',
+        'boarding house' => 'boarding_house',
+        'boarding houses' => 'boarding_house',
+        'land' => 'land',
+        'land for sale' => 'land',
+        'commercial' => 'commercial',
+        'shop / commercial' => 'commercial',
+        'office' => 'commercial',
+        'office space' => 'commercial',
+        'shop' => 'commercial',
+        'warehouse' => 'commercial',
+        'wedding venue' => 'wedding_venue',
+        'wedding lodges' => 'wedding_venue',
+        'wedding lodge' => 'wedding_venue',
+        'event space' => 'wedding_venue',
+        'studio' => 'studio',
+        'studios' => 'studio',
+        'cottage' => 'cottage',
+        'manor' => 'manor',
+        'restaurant' => 'restaurant',
+        'lodge' => 'lodge',
+        'salon' => 'salon',
+        'gadget' => 'gadget',
+        'mechanic' => 'mechanic',
+        'houses' => 'house',
+        'villa' => 'house',
+        'townhouse' => 'house',
+        'duplex' => 'house',
+        'apartments' => 'apartment',
+        'flats' => 'flat',
+        'room' => 'boarding_house',
+        'rooms' => 'boarding_house',
+        'plot' => 'land',
+        'plots' => 'land',
+        'commercial property' => 'commercial',
+        'bedsitter' => 'studio',
+        'guest house' => 'lodge',
+        'hotel' => 'lodge',
+        'zed bine' => 'other_service',
+        'other' => 'other_service',
+        'other service' => 'other_service',
+        'other services' => 'other_service',
+    ];
+    return $aliases[$type] ?? null;
+}
+
 header('Content-Type: application/json'); 
-header('Access-Control-Allow-Origin: *'); 
 header('Access-Control-Allow-Methods: GET, POST'); 
 header('Access-Control-Allow-Headers: Content-Type, Authorization'); 
 
@@ -61,14 +123,19 @@ if ($action === 'create_property') {
         } 
     } catch (Exception $e) {} 
 
+    $propertyType = normalize_property_type($data['property_type'] ?? 'house');
+    if ($propertyType === null) {
+        json_response(['status' => 'error', 'message' => 'Invalid property type.'], 422);
+    }
+
     $propData = [ 
         'dealer_id' => $dealer_id, 
         'title' => htmlspecialchars($data['title']), 
         'description' => htmlspecialchars($data['description'] ?? ''), 
         'price' => floatval($data['price']), 
         'currency' => $data['currency'] ?? 'ZMW', 
-        'property_type' => $data['property_type'] ?? 'house', 
-        'listing_purpose' => $data['listing_purpose'] ?? 'rent', 
+        'property_type' => $propertyType, 
+        'listing_purpose' => strtolower(trim((string) ($data['listing_purpose'] ?? $data['purpose'] ?? 'rent'))) ?: 'rent', 
         'location' => htmlspecialchars($data['location']), 
         'city' => htmlspecialchars($data['city'] ?? ''), 
         'country' => htmlspecialchars($data['country'] ?? ''), 
@@ -90,18 +157,21 @@ if ($action === 'create_property') {
     // Dynamic fields based on property type 
     $type = $propData['property_type']; 
 
-    if ($type === 'House' || $type === 'Apartment' || $type === 'house' || $type === 'apartment') { 
+    if ($type === 'house' || $type === 'apartment') { 
         $propData['bedrooms'] = isset($data['bedrooms']) ? intval($data['bedrooms']) : null; 
         $propData['bathrooms'] = isset($data['bathrooms']) ? intval($data['bathrooms']) : null; 
-    } elseif ($type === 'Boarding Houses' || $type === 'boarding_house') { 
+    } elseif ($type === 'boarding_house') { 
         $propData['capacity'] = !empty($data['capacity']) ? intval($data['capacity']) : null; 
         $propData['people_per_room'] = !empty($data['people_per_room']) ? intval($data['people_per_room']) : null; 
-    } elseif ($type === 'Wedding Lodges' || $type === 'Studios' || $type === 'event_space') { 
+        $propData['rooms'] = isset($data['rooms']) ? intval($data['rooms']) : null;
+        $propData['size_sqm'] = isset($data['size_sqm']) ? floatval($data['size_sqm']) : null;
+    } elseif ($type === 'wedding_venue' || $type === 'studio') { 
         $propData['capacity'] = !empty($data['capacity']) ? intval($data['capacity']) : null; 
         $propData['event_type'] = !empty($data['event_type']) ? htmlspecialchars($data['event_type']) : null; 
         $propData['catering_available'] = !empty($data['catering_available']) ? 1 : 0; 
         $propData['equipment_available'] = !empty($data['equipment_available']) ? 1 : 0; 
-    } elseif ($type === 'Commercial' || $type === 'office' || $type === 'shop' || $type === 'warehouse') { 
+        $propData['size_sqm'] = isset($data['size_sqm']) ? floatval($data['size_sqm']) : null;
+    } elseif ($type === 'commercial') { 
         $propData['size_sqm'] = isset($data['size_sqm']) ? floatval($data['size_sqm']) : null; 
         $propData['rooms'] = isset($data['rooms']) ? intval($data['rooms']) : null; 
     } 
@@ -168,7 +238,8 @@ if ($action === 'create_property') {
             }
         }
 
-        if ($property_id) { 
+        if ($property_id) {
+            if (function_exists('listings_cache_clear')) { listings_cache_clear(); }
             json_response([
                 'status' => 'success', 
                 'message' => 'Property created successfully.', 
@@ -200,10 +271,13 @@ if ($action === 'create_property') {
             json_response(['status' => 'error', 'message' => 'Unauthorized']);
         }
 
-        $type = $data['property_type'] ?? 'House';
-        $isHouseLike = in_array($type, ['House', 'Apartment', 'house', 'apartment']);
-        $isBoarding = in_array($type, ['Boarding Houses', 'boarding_house']);
-        $isEvent = in_array($type, ['Wedding Lodges', 'Studios', 'event_space']);
+        $type = normalize_property_type($data['property_type'] ?? 'house');
+        if ($type === null) {
+            json_response(['status' => 'error', 'message' => 'Invalid property type.'], 422);
+        }
+        $isHouseLike = in_array($type, ['house', 'apartment'], true);
+        $isBoarding = $type === 'boarding_house';
+        $isEvent = in_array($type, ['wedding_venue', 'studio'], true);
 
         $bedrooms = $isHouseLike ? (isset($data['bedrooms']) ? intval($data['bedrooms']) : null) : null;
         $bathrooms = $isHouseLike ? (isset($data['bathrooms']) ? intval($data['bathrooms']) : null) : null;
@@ -252,7 +326,7 @@ if ($action === 'create_property') {
             ':rooms' => $rooms,
             ':size_sqm' => $size_sqm,
             ':property_type' => $type,
-            ':listing_purpose' => $data['listing_purpose'] ?? 'rent',
+            ':listing_purpose' => strtolower(trim((string) ($data['listing_purpose'] ?? $data['purpose'] ?? 'rent'))) ?: 'rent',
             ':location' => htmlspecialchars($data['location']),
             ':city' => htmlspecialchars($data['city'] ?? ''),
             ':country' => htmlspecialchars($data['country'] ?? ''),
@@ -269,6 +343,7 @@ if ($action === 'create_property') {
             ':dealer_id' => $dealer_id
         ]);
 
+        if (function_exists('listings_cache_clear')) { listings_cache_clear(); }
         json_response(['status' => 'success', 'message' => 'Property updated successfully.']);
     } catch (PDOException $e) {
         json_response(['status' => 'error', 'message' => 'Database error: ' . $e->getMessage()]);
@@ -292,6 +367,7 @@ if ($action === 'create_property') {
         $conn->prepare("DELETE FROM properties WHERE id = ? AND dealer_id = ?")->execute([$property_id, $dealer_id]);
         $conn->commit();
 
+        if (function_exists('listings_cache_clear')) { listings_cache_clear(); }
         json_response(['status' => 'success', 'message' => 'Property deleted successfully.']);
     } catch (PDOException $e) {
         if ($conn->inTransaction()) {
@@ -392,20 +468,44 @@ if ($action === 'create_property') {
     }
 
     $documentRoot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
-    $uploadDir = $documentRoot . '/assets/images/properties/';
-
-    if ($documentRoot === '' || !is_dir($documentRoot . '/assets')) {
-        $uploadDir = __DIR__ . '/../../../../assets/images/properties/';
+    $candidateDirs = [];
+    if ($documentRoot !== '' && is_dir($documentRoot . '/assets')) {
+        $candidateDirs[] = $documentRoot . '/assets/images/properties/';
     }
+    $candidateDirs[] = __DIR__ . '/../../../../assets/images/properties/';
 
-    if (!is_dir($uploadDir) && !@mkdir($uploadDir, 0755, true) && !is_dir($uploadDir)) {
+    $uploadDir = '';
+    foreach ($candidateDirs as $cand) {
+        if (!is_dir($cand)) {
+            @mkdir($cand, 0755, true);
+        }
+        if (is_dir($cand) && is_writable($cand)) {
+            $uploadDir = $cand;
+            break;
+        }
+    }
+    if ($uploadDir === '') {
         json_response(['status' => 'error', 'message' => 'Upload folder is not writable on the server.'], 500);
     }
 
     $uploadedFiles = [];
     $skipped = [];
-    $allowedTypes = ['jpg', 'jpeg', 'png', 'webp', 'mp4', 'mov'];
-    $maxFileBytes = 12 * 1024 * 1024; // 12MB per file
+    $allowedTypes = ['jpg', 'jpeg', 'png', 'webp', 'gif', 'jfif', 'heic', 'heif', 'mp4', 'mov', 'm4v', '3gp'];
+    $mimeToExt = [
+        'image/jpeg' => 'jpg',
+        'image/jpg' => 'jpg',
+        'image/pjpeg' => 'jpg',
+        'image/png' => 'png',
+        'image/webp' => 'webp',
+        'image/gif' => 'gif',
+        'image/heic' => 'heic',
+        'image/heif' => 'heif',
+        'video/mp4' => 'mp4',
+        'video/quicktime' => 'mov',
+        'video/x-m4v' => 'm4v',
+        'video/3gpp' => '3gp',
+    ];
+    $maxFileBytes = 20 * 1024 * 1024; // 20MB per file
     $maxFilesPerRequest = 5; // Clients should chunk; keeps concurrent uploads stable
 
     $names = $_FILES['images']['name'] ?? [];
@@ -465,6 +565,38 @@ if ($action === 'create_property') {
         $hasMain = ((int) $hasMainStmt->fetchColumn()) > 0;
         $is_main = $hasMain ? 0 : 1;
 
+        // Enforce per-property image limit: 15 max for paid landlords/dealers, 9 for free.
+        $isPaidDealer = false;
+        try {
+            $subStmt = $conn->prepare(
+                "SELECT subscription_status FROM dealers WHERE user_id = ? LIMIT 1"
+            );
+            $subStmt->execute([$dealer_id]);
+            if (strtolower((string) $subStmt->fetchColumn()) === 'active') {
+                $isPaidDealer = true;
+            }
+        } catch (Throwable $e) {
+            // ignore if table differs
+        }
+        if (!$isPaidDealer) {
+            try {
+                $compStmt = $conn->prepare(
+                    "SELECT subscription_status FROM private_companies WHERE user_id = ? LIMIT 1"
+                );
+                $compStmt->execute([$dealer_id]);
+                if (strtolower((string) $compStmt->fetchColumn()) === 'active') {
+                    $isPaidDealer = true;
+                }
+            } catch (Throwable $e) {
+                // ignore
+            }
+        }
+        $maxImagesAllowed = $isPaidDealer ? 15 : 9;
+
+        $cntStmt = $conn->prepare("SELECT COUNT(*) FROM property_images WHERE property_id = ?");
+        $cntStmt->execute([$property_id]);
+        $currentImageCount = (int) $cntStmt->fetchColumn();
+
         $imgStmt = $conn->prepare(
             "INSERT INTO property_images (property_id, image_path, is_main) VALUES (?, ?, ?)"
         );
@@ -476,11 +608,14 @@ if ($action === 'create_property') {
             $size = (int) ($_FILES['images']['size'][$key] ?? 0);
 
             if ($err !== UPLOAD_ERR_OK) {
-                $skipped[] = basename($origName) . ' (upload error ' . $err . ')';
+                $errReason = ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE)
+                    ? ('exceeds server upload limit (' . ini_get('upload_max_filesize') . ')')
+                    : ('upload error ' . $err);
+                $skipped[] = basename($origName) . ' (' . $errReason . ')';
                 continue;
             }
             if ($size <= 0 || $size > $maxFileBytes) {
-                $skipped[] = basename($origName) . ' (max 12MB)';
+                $skipped[] = basename($origName) . ' (max 20MB)';
                 continue;
             }
             if (!is_uploaded_file($tmp_name)) {
@@ -489,9 +624,40 @@ if ($action === 'create_property') {
             }
 
             $fileExt = strtolower(pathinfo($origName, PATHINFO_EXTENSION));
+            if ($fileExt === 'jfif') {
+                $fileExt = 'jpg';
+            }
+            if ($fileExt === '' || !in_array($fileExt, $allowedTypes, true)) {
+                $detectedMime = '';
+                if (function_exists('finfo_open')) {
+                    $fi = finfo_open(FILEINFO_MIME_TYPE);
+                    if ($fi) {
+                        $detectedMime = strtolower(trim((string) finfo_file($fi, $tmp_name)));
+                        finfo_close($fi);
+                    }
+                }
+                if ($detectedMime === '' && function_exists('getimagesize')) {
+                    $imgInfo = @getimagesize($tmp_name);
+                    if (is_array($imgInfo) && !empty($imgInfo['mime'])) {
+                        $detectedMime = strtolower(trim((string) $imgInfo['mime']));
+                    }
+                }
+                if (isset($mimeToExt[$detectedMime])) {
+                    $fileExt = $mimeToExt[$detectedMime];
+                }
+            }
             if (!in_array($fileExt, $allowedTypes, true)) {
                 $skipped[] = basename($origName) . ' (unsupported type)';
                 continue;
+            }
+
+            $isVideoUpload = in_array($fileExt, ['mp4', 'mov', 'm4v', '3gp'], true);
+            if (!$isVideoUpload) {
+                if ($currentImageCount >= $maxImagesAllowed) {
+                    $skipped[] = basename($origName) . " (max {$maxImagesAllowed} images reached)";
+                    continue;
+                }
+                $currentImageCount++;
             }
 
             $newName = 'prop_' . $property_id . '_' . bin2hex(random_bytes(8)) . '_' . time() . '.' . $fileExt;
@@ -504,7 +670,7 @@ if ($action === 'create_property') {
             @chmod($targetPath, 0644);
             $dbPath = 'assets/images/properties/' . $newName;
 
-            if ($fileExt === 'mp4' || $fileExt === 'mov') {
+            if (in_array($fileExt, ['mp4', 'mov', 'm4v', '3gp'], true)) {
                 $vidStmt->execute([$dbPath, $property_id, $dealer_id]);
             } else {
                 $imgStmt->execute([$property_id, $dbPath, $is_main]);
@@ -517,6 +683,7 @@ if ($action === 'create_property') {
         $conn->commit();
 
         if (count($uploadedFiles) > 0) {
+            if (function_exists('listings_cache_clear')) { listings_cache_clear(); }
             $msg = count($uploadedFiles) . ' files uploaded successfully';
             if (!empty($skipped)) {
                 $msg .= '. Skipped: ' . implode(', ', $skipped);
